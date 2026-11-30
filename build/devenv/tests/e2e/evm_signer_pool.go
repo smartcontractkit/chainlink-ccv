@@ -258,12 +258,13 @@ func sendETH(ctx context.Context, chain cldfevm.Chain, from *bind.TransactOpts, 
 	if err != nil {
 		return fmt.Errorf("fetch nonce for %s: %w", from.From, err)
 	}
+	gasLimit := uint64(31500)
 	tx := types.NewTx(&types.DynamicFeeTx{
 		ChainID:   chainID,
 		Nonce:     nonce,
 		To:        &to,
 		Value:     value,
-		Gas:       21000,
+		Gas:       gasLimit,
 		GasFeeCap: feeCap,
 		GasTipCap: tipCap,
 	})
