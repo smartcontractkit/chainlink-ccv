@@ -62,16 +62,18 @@ type EVMTXGun struct {
 	sentMsgCh     chan load.SentMessage // Channel for real-time message notifications
 	closeOnce     sync.Once             // Ensure channel is closed only once
 	// closeMu guards CloseSentChannel: wasp abandons timed-out Call goroutines, so a straggler can reach a send after teardown.
-	closeMu             sync.RWMutex
-	closed              bool
-	shutdownCh          chan struct{} // wakes senders parked on full channels during teardown
-	abandonCh           chan struct{} // stops receipt workers when the drain budget expires
-	nonce               sync.Map      // map[NonceKey]*uint64
-	messageProfiles     []load.MessageProfileConfig
-	userSelector        map[uint64]func() *bind.TransactOpts
-	executorArgsParams  any // optional, passed to BuildV3ExtraArgs
-	tokenReceiverParams any // optional, passed to BuildV3ExtraArgs
-	tokenArgsParams     any // optional, passed to BuildV3ExtraArgs
+	closeMu            sync.RWMutex
+	closed             bool
+	shutdownCh         chan struct{} // wakes senders parked on full channels during teardown
+	abandonCh          chan struct{} // stops receipt workers when the drain budget expires
+	nonce              sync.Map      // map[NonceKey]*uint64
+	messageProfiles    []load.MessageProfileConfig
+	userSelector       map[uint64]func() *bind.TransactOpts
+	executorArgsParams any // optional, passed to BuildV3ExtraArgs
+	// executorArgsForSenders overrides executorArgsParams per wallet; every pool wallet needs an entry.
+	executorArgsForSenders map[common.Address]any
+	tokenReceiverParams    any // optional, passed to BuildV3ExtraArgs
+	tokenArgsParams        any // optional, passed to BuildV3ExtraArgs
 
 	// fireAndForget submits EVM txs without waiting for confirmation; background
 	// workers poll receipts and push SentMessage with block-timestamp SentTime.
@@ -84,6 +86,7 @@ type EVMTXGun struct {
 	ccipSentTopic common.Hash
 	pendingCh     chan pendingTx
 	fafWg         sync.WaitGroup
+	signerPools   map[uint64]*evmSignerPool // nil for single-deployer runs
 }
 
 // receiptDrainBudget bounds the FAF receipt wait at close so a stuck fetch can't stall teardown.
@@ -108,6 +111,11 @@ func (m *EVMTXGun) CloseSentChannel() {
 			case <-done:
 			case <-time.After(receiptDrainBudget):
 				close(m.abandonCh) // stuck fetches: workers stop, late receipts drop
+			}
+			if m.signerPools != nil {
+				for _, pool := range m.signerPools {
+					pool.drain(context.Background())
+				}
 			}
 		}
 		m.closeMu.Lock()
@@ -197,6 +205,12 @@ func WithExecutorArgsParams(params any) EVMTXGunOption {
 	return func(g *EVMTXGun) {
 		g.executorArgsParams = params
 	}
+}
+
+// SetExecutorArgsForSenders overrides WithExecutorArgsParams per wallet. Call before
+// sending; every pool wallet needs an entry.
+func (m *EVMTXGun) SetExecutorArgsForSenders(args map[common.Address]any) {
+	m.executorArgsForSenders = args
 }
 
 // WithTokenReceiverParams sets the tokenReceiverParams passed to BuildV3ExtraArgs.
@@ -317,11 +331,69 @@ func (g *EVMTXGun) initFireAndForget(e *deployment.Environment, srcSelectors []u
 		g.evmBackend[selector] = srcChain.Client
 	}
 
+	if poolSize := loadTestPoolSize(); poolSize > 1 {
+		if err := g.initSignerPools(srcSelectors, poolSize); err != nil {
+			return err
+		}
+	}
+
 	for range load.FAFReceiptWorkers {
 		g.fafWg.Add(1)
 		go g.receiptWorker()
 	}
 	return nil
+}
+
+// initSignerPools generates and funds a wallet pool per source chain (LOAD_TEST_POOL_SIZE > 1).
+func (g *EVMTXGun) initSignerPools(srcSelectors []uint64, n int) error {
+	ctx := context.Background()
+	evmChains := g.e.BlockChains.EVMChains()
+	g.signerPools = make(map[uint64]*evmSignerPool, len(srcSelectors))
+	for _, selector := range srcSelectors {
+		srcChain, ok := evmChains[selector]
+		if !ok {
+			return fmt.Errorf("EVM chain %d not found in CLDF environment", selector)
+		}
+		wethRef, err := g.e.DataStore.Addresses().Get(
+			datastore.NewAddressRefKey(
+				selector,
+				datastore.ContractType(weth.ContractType),
+				semver.MustParse(weth.Deploy.Version()),
+				""))
+		if err != nil {
+			return fmt.Errorf("resolve WETH for signer pool %d: %w", selector, err)
+		}
+		pool, err := initEVMSignerPool(ctx, srcChain, common.HexToAddress(wethRef.Address), g.routerAddr[selector], n)
+		if err != nil {
+			return fmt.Errorf("init signer pool for %d: %w", selector, err)
+		}
+		g.signerPools[selector] = pool
+	}
+	return nil
+}
+
+// SignerPoolAddresses returns all pool wallet addresses, or nil when the pool is disabled.
+func (m *EVMTXGun) SignerPoolAddresses() []common.Address {
+	if m.signerPools == nil {
+		return nil
+	}
+	var addrs []common.Address
+	for _, pool := range m.signerPools {
+		for _, user := range pool.users {
+			addrs = append(addrs, user.From)
+		}
+	}
+	return addrs
+}
+
+// executorArgsFor returns the per-sender override or the fixed params; ok=false
+// when overrides exist but this sender is unmapped.
+func (m *EVMTXGun) executorArgsFor(sender common.Address) (any, bool) {
+	if len(m.executorArgsForSenders) > 0 {
+		params, ok := m.executorArgsForSenders[sender]
+		return params, ok
+	}
+	return m.executorArgsParams, true
 }
 
 func (m *EVMTXGun) initNonce(key NonceKey, userAddress common.Address) error {
@@ -400,6 +472,13 @@ func (m *EVMTXGun) Call(_ *wasp.Generator) *wasp.Response {
 	}
 
 	sender := m.userSelector[srcSelector]()
+	if pool := m.signerPools[srcSelector]; pool != nil {
+		sender = pool.NextUser()
+	}
+	executorArgsParams, ok := m.executorArgsFor(sender.From)
+	if !ok {
+		return &wasp.Response{Error: fmt.Sprintf("no executor args for pool sender %s", sender.From), Failed: true}
+	}
 	nonceKey := NonceKey{Selector: srcSelector, Address: sender.From.String()}
 
 	if err := m.initNonce(nonceKey, sender.From); err != nil {
@@ -429,7 +508,7 @@ func (m *EVMTXGun) Call(_ *wasp.Generator) *wasp.Response {
 	}
 
 	// encoding is decided based on dest
-	extraArgs, err := m.buildExtraArgs(srcSelector, dest, opts)
+	extraArgs, err := m.buildExtraArgs(srcSelector, dest, opts, executorArgsParams)
 	if err != nil {
 		return &wasp.Response{Error: fmt.Errorf("failed to build extra args: %w", err).Error(), Failed: true}
 	}
@@ -549,7 +628,7 @@ func (m *EVMTXGun) resolveDestLoadInfo(destSelector uint64) (destLoadInfo, error
 // buildExtraArgs picks encoding based on destination shape.
 // V3 destinations without mock_receiver use BuildV3ExtraArgs; execution limits come
 // from the destination via V3DestinationLoadDefaults when the profile leaves them unset.
-func (m *EVMTXGun) buildExtraArgs(srcSelector uint64, dest destLoadInfo, opts cciptestinterfaces.MessageOptions) (cciptestinterfaces.GenericExtraArgs, error) {
+func (m *EVMTXGun) buildExtraArgs(srcSelector uint64, dest destLoadInfo, opts cciptestinterfaces.MessageOptions, executorArgsParams any) (cciptestinterfaces.GenericExtraArgs, error) {
 	if dest.hasMockReceiver {
 		return evm.SerializeEVMExtraArgs(3, opts)
 	}
@@ -571,7 +650,7 @@ func (m *EVMTXGun) buildExtraArgs(srcSelector uint64, dest destLoadInfo, opts cc
 	}
 
 	// Receiver is in MessageFields; optional extra-args params are passed through to BuildV3ExtraArgs.
-	return v3Src.BuildV3ExtraArgs(v3Opts, v3Dest, m.executorArgsParams, m.tokenReceiverParams, m.tokenArgsParams)
+	return v3Src.BuildV3ExtraArgs(v3Opts, v3Dest, executorArgsParams, m.tokenReceiverParams, m.tokenArgsParams)
 }
 
 // selectMessageProfile builds message options for load sends and applies defaults when no profile is configured.
