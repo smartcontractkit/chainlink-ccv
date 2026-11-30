@@ -85,6 +85,8 @@ func initEVMSignerPool(ctx context.Context, chain cldfevm.Chain, wethAddr, route
 	fundAmount := new(big.Int).Mul(big.NewInt(evmPoolFundingETH), big.NewInt(params.Ether))
 	for i, user := range pool.users {
 		if err := fundWallet(ctx, chain, pool.weth, user, routerAddr, fundAmount); err != nil {
+			// Never strand funds: sweep wallets funded so far back to the deployer.
+			pool.drain(ctx)
 			return nil, fmt.Errorf("fund wallet %d: %w", i, err)
 		}
 	}
@@ -205,11 +207,18 @@ func depositAndApproveWETH(ctx context.Context, chain cldfevm.Chain, weth *weth9
 }
 
 // fundWallet sends gas ETH then wraps+approves WETH, retrying the pair on failure.
-// A retry after a partial success overfunds the wallet; drain sweeps it back.
+// Skip the re-send when the wallet already holds the amount: a stale RPC balance view
+// must not double-fund the wallet (CI run 46523316089 burned 2x ETH per wallet this way).
 func fundWallet(ctx context.Context, chain cldfevm.Chain, weth *weth9.WETH9, user *bind.TransactOpts, router common.Address, amount *big.Int) error {
 	var err error
 	for attempt := 1; attempt <= fundRetries; attempt++ {
-		if err = sendETH(ctx, chain, chain.DeployerKey, user.From, amount); err != nil {
+		bal, balErr := chain.Client.BalanceAt(ctx, user.From, nil)
+		if balErr != nil {
+			return fmt.Errorf("read wallet balance: %w", balErr)
+		}
+		if bal.Cmp(amount) >= 0 {
+			err = nil
+		} else if err = sendETH(ctx, chain, chain.DeployerKey, user.From, amount); err != nil {
 			poolLog.Warn().Int("attempt", attempt).Err(err).Msg("funding transfer failed, retrying")
 			continue
 		}
