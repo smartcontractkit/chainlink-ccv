@@ -28,6 +28,15 @@ const (
 	maxEVMSignerPoolSize = 20
 	// evmPoolFundingETH funds each wallet: 1 ETH for gas plus 1 ETH wrapped into WETH for fees.
 	evmPoolFundingETH = 2
+	// fundRetries is the per-wallet attempt count for the funding sequence.
+	fundRetries = 3
+)
+
+var (
+	// minFeeCap floors the EIP-1559 fee cap: Sepolia's suggested price can sit at the 7-wei
+	// base-fee floor (feeCap == baseFee+tip, zero headroom), where block producers reverted
+	// plain transfers twice (CI run 46501628115). 1 gwei is still dust on testnets.
+	minFeeCap = big.NewInt(params.GWei)
 )
 
 var poolLog = ccv.Plog.With().Str("component", "evm-signer-pool").Logger()
@@ -74,11 +83,8 @@ func initEVMSignerPool(ctx context.Context, chain cldfevm.Chain, wethAddr, route
 
 	fundAmount := new(big.Int).Mul(big.NewInt(evmPoolFundingETH), big.NewInt(params.Ether))
 	for i, user := range pool.users {
-		if err := sendETH(ctx, chain, chain.DeployerKey, user.From, fundAmount); err != nil {
+		if err := fundWallet(ctx, chain, pool.weth, user, routerAddr, fundAmount); err != nil {
 			return nil, fmt.Errorf("fund wallet %d: %w", i, err)
-		}
-		if err := depositAndApproveWETH(ctx, chain, weth, user, routerAddr); err != nil {
-			return nil, fmt.Errorf("fund WETH for wallet %d: %w", i, err)
 		}
 	}
 	poolLog.Info().
@@ -148,7 +154,7 @@ func (p *evmSignerPool) drain(ctx context.Context) {
 			continue
 		}
 		// Sweep balance minus the worst-case transfer cost (fee cap x2 headroom).
-		feeCap, err := p.chain.Client.SuggestGasPrice(ctx)
+		feeCap, err := suggestedFeeCap(ctx, p.chain)
 		if err != nil {
 			poolLog.Warn().Str("wallet", wallet).Err(err).Msg("drain: failed to suggest gas price, skipping")
 			continue
@@ -197,6 +203,36 @@ func depositAndApproveWETH(ctx context.Context, chain cldfevm.Chain, weth *weth9
 	return nil
 }
 
+// fundWallet sends gas ETH then wraps+approves WETH, retrying the pair on failure.
+// A retry after a partial success overfunds the wallet; drain sweeps it back.
+func fundWallet(ctx context.Context, chain cldfevm.Chain, weth *weth9.WETH9, user *bind.TransactOpts, router common.Address, amount *big.Int) error {
+	var err error
+	for attempt := 1; attempt <= fundRetries; attempt++ {
+		if err = sendETH(ctx, chain, chain.DeployerKey, user.From, amount); err != nil {
+			poolLog.Warn().Int("attempt", attempt).Err(err).Msg("funding transfer failed, retrying")
+			continue
+		}
+		if err = depositAndApproveWETH(ctx, chain, weth, user, router); err != nil {
+			poolLog.Warn().Int("attempt", attempt).Err(err).Msg("WETH deposit/approve failed, retrying")
+			continue
+		}
+		return nil
+	}
+	return err
+}
+
+// suggestedFeeCap returns the chain's suggested gas price, floored at minFeeCap.
+func suggestedFeeCap(ctx context.Context, chain cldfevm.Chain) (*big.Int, error) {
+	feeCap, err := chain.Client.SuggestGasPrice(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if feeCap.Cmp(minFeeCap) < 0 {
+		return new(big.Int).Set(minFeeCap), nil
+	}
+	return feeCap, nil
+}
+
 // sendETH transfers native ETH from a funded account with an EIP-1559 tx,
 // mirroring CCIP17EVM.TransferNative's fee handling.
 func sendETH(ctx context.Context, chain cldfevm.Chain, from *bind.TransactOpts, to common.Address, value *big.Int) error {
@@ -205,7 +241,7 @@ func sendETH(ctx context.Context, chain cldfevm.Chain, from *bind.TransactOpts, 
 		return fmt.Errorf("resolve chain id for selector %d: %w", chain.Selector, err)
 	}
 	chainID := new(big.Int).SetUint64(chainIDNum)
-	feeCap, err := chain.Client.SuggestGasPrice(ctx)
+	feeCap, err := suggestedFeeCap(ctx, chain)
 	if err != nil {
 		return fmt.Errorf("suggest gas price: %w", err)
 	}
