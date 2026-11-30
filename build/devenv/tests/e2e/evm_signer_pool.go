@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"sync/atomic"
 
+	"github.com/ethereum/go-ethereum"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -258,7 +259,15 @@ func sendETH(ctx context.Context, chain cldfevm.Chain, from *bind.TransactOpts, 
 	if err != nil {
 		return fmt.Errorf("fetch nonce for %s: %w", from.From, err)
 	}
-	gasLimit := uint64(31500)
+	// EIP-8037 (Glamsterdam Sepolia): fresh-account transfers need ~207k gas, so estimate.
+	gasLimit := uint64(210000)
+	if est, err := chain.Client.EstimateGas(ctx, ethereum.CallMsg{
+		From:  from.From,
+		To:    &to,
+		Value: value,
+	}); err == nil {
+		gasLimit = est + est/5
+	}
 	tx := types.NewTx(&types.DynamicFeeTx{
 		ChainID:   chainID,
 		Nonce:     nonce,
