@@ -26,8 +26,8 @@ const (
 	// poolSizeEnvVar matches the Solana devenv signer-pool input so CI configures both guns the same way.
 	poolSizeEnvVar       = "LOAD_TEST_POOL_SIZE"
 	maxEVMSignerPoolSize = 20
-	// evmPoolFundingETH is gas per wallet; WETH is funded separately to requiredWETHBalanceForLoad.
-	evmPoolFundingETH = 1
+	// evmPoolFundingETH funds each wallet: 1 ETH for gas plus 1 ETH wrapped into WETH for fees.
+	evmPoolFundingETH = 2
 )
 
 var poolLog = ccv.Plog.With().Str("component", "evm-signer-pool").Logger()
