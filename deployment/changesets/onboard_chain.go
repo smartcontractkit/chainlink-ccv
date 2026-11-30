@@ -18,7 +18,6 @@ import (
 	"errors"
 	"fmt"
 
-	ccipchangesets "github.com/smartcontractkit/chainlink-ccip/deployment/utils/changesets"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
@@ -31,7 +30,7 @@ type OnboardChainInput struct {
 	ProtocolContracts DeployProtocolContractsInput
 	// CommitteeVerifiers configures the committee verifier deployment.
 	// ChainSelectors must match ProtocolContracts.ChainSelectors. Leave its MCMS
-	// unset: ProtocolContracts.MCMS configures the one proposal for both phases.
+	// unset: ProtocolContracts.MCMS configures the proposals for both phases.
 	CommitteeVerifiers DeployCommitteeVerifierInput
 }
 
@@ -39,7 +38,7 @@ type OnboardChainInput struct {
 // MCMS input, rejecting a separate one.
 func (c OnboardChainInput) committeeVerifiersInput() (DeployCommitteeVerifierInput, error) {
 	if c.CommitteeVerifiers.MCMS != nil {
-		return DeployCommitteeVerifierInput{}, errors.New("set ProtocolContracts.MCMS, not CommitteeVerifiers.MCMS: OnboardChain builds one proposal")
+		return DeployCommitteeVerifierInput{}, errors.New("set ProtocolContracts.MCMS, not CommitteeVerifiers.MCMS: OnboardChain proposes both phases together")
 	}
 	cv := c.CommitteeVerifiers
 	cv.MCMS = c.ProtocolContracts.MCMS
@@ -106,15 +105,11 @@ func OnboardChain() deployment.ChangeSetV2[OnboardChainInput] {
 				fmt.Errorf("committee verifiers: %w", err)
 		}
 
-		batchOps := append(protocol.BatchOps, verifiers.BatchOps...)
-		if err := requireMCMSForBatchOps(batchOps, cfg.ProtocolContracts.MCMS); err != nil {
-			return deployment.ChangesetOutput{Reports: allReports, DataStore: ds}, err
-		}
-		return ccipchangesets.NewOutputBuilder(e, mcmsReaders()).
-			WithReports(allReports).
-			WithBatchOps(batchOps).
-			WithDataStore(ds).
-			Build(cfg.ProtocolContracts.mcmsInput())
+		return buildOutput(e, ds, deployResult{
+			Reports:     allReports,
+			BatchOps:    append(protocol.BatchOps, verifiers.BatchOps...),
+			RMNBatchOps: append(protocol.RMNBatchOps, verifiers.RMNBatchOps...),
+		}, cfg.ProtocolContracts.MCMS)
 	}
 
 	return deployment.CreateChangeSet(apply, validate)

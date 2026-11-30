@@ -27,8 +27,42 @@ var (
 
 // deployResult carries what a deploy helper produced, including on error.
 type deployResult struct {
-	Reports  []operations.Report[any, any]
+	Reports []operations.Report[any, any]
+	// BatchOps are executed by the timelock named by the MCMS input.
 	BatchOps []mcmstypes.BatchOperation
+	// RMNBatchOps are executed by the RMN timelock. A timelock proposal has one
+	// timelock per chain, so they go in a proposal of their own.
+	RMNBatchOps []mcmstypes.BatchOperation
+}
+
+// buildOutput packages res into the changeset output: one timelock proposal for
+// BatchOps and, when there are any, a second one for RMNBatchOps.
+func buildOutput(e deployment.Environment, ds datastore.MutableDataStore, res deployResult, mcmsInput *ccipmcms.Input) (deployment.ChangesetOutput, error) {
+	if err := requireMCMSForBatchOps(append(slices.Clone(res.BatchOps), res.RMNBatchOps...), mcmsInput); err != nil {
+		return deployment.ChangesetOutput{Reports: res.Reports, DataStore: ds}, err
+	}
+	var input ccipmcms.Input
+	if mcmsInput != nil {
+		input = *mcmsInput
+	}
+	out, err := ccipchangesets.NewOutputBuilder(e, mcmsReaders()).
+		WithReports(res.Reports).
+		WithBatchOps(res.BatchOps).
+		WithDataStore(ds).
+		Build(input)
+	if err != nil {
+		return out, err
+	}
+	rmnInput := input
+	rmnInput.Qualifier = ccipcommon.RMNTimelockQualifier
+	rmnOut, err := ccipchangesets.NewOutputBuilder(e, mcmsReaders()).
+		WithBatchOps(res.RMNBatchOps).
+		Build(rmnInput)
+	if err != nil {
+		return out, fmt.Errorf("build RMN timelock proposal: %w", err)
+	}
+	out.MCMSTimelockProposals = append(out.MCMSTimelockProposals, rmnOut.MCMSTimelockProposals...)
+	return out, nil
 }
 
 // DeployProtocolContractsPerChainCfg carries the per-chain configuration for
@@ -90,7 +124,7 @@ func (c DeployProtocolContractsInput) resolveChainCfg(sel uint64) DeployProtocol
 //
 // For a chain with DeployerKeyOwned false, the timelock for MCMS.Qualifier must
 // be in the datastore, plus the RMNMCMS timelock if the family adapter returns
-// RMN refs. The output is the deployed address refs and one timelock proposal
+// RMN refs. The output is the deployed address refs and a timelock proposal
 // with the ownership acceptance and the writes the adapter deferred to MCMS.
 // Once that proposal executes, a re-run proposes nothing: adapters only return
 // refs the timelock does not own yet. Rollback: deploy.TransferOwnershipChangeset
@@ -103,17 +137,10 @@ func DeployProtocolContracts() deployment.ChangeSetV2[DeployProtocolContractsInp
 	apply := func(e deployment.Environment, cfg DeployProtocolContractsInput) (deployment.ChangesetOutput, error) {
 		ds := datastore.NewMemoryDataStore()
 		res, err := deployProtocolContractsOnChains(e, cfg, ds)
-		if err == nil {
-			err = requireMCMSForBatchOps(res.BatchOps, cfg.MCMS)
-		}
 		if err != nil {
 			return deployment.ChangesetOutput{Reports: res.Reports, DataStore: ds}, err
 		}
-		return ccipchangesets.NewOutputBuilder(e, mcmsReaders()).
-			WithReports(res.Reports).
-			WithBatchOps(res.BatchOps).
-			WithDataStore(ds).
-			Build(cfg.mcmsInput())
+		return buildOutput(e, ds, res, cfg.MCMS)
 	}
 
 	return deployment.CreateChangeSet(apply, validate)
@@ -222,9 +249,9 @@ func validateTimelockHandover(e deployment.Environment, sel uint64, mcmsInput *c
 
 // deployProtocolContractsOnChains deploys protocol contracts on every chain in
 // cfg, writes deployed addresses to ds and hands the contracts to the timelock
-// unless DeployerKeyOwned is set. The returned batch ops belong in one MCMS
-// proposal. This is the shared core used by both DeployProtocolContracts and
-// OnboardChain.
+// unless DeployerKeyOwned is set. buildOutput turns the returned batch ops into
+// MCMS proposals. This is the shared core used by both DeployProtocolContracts
+// and OnboardChain.
 func deployProtocolContractsOnChains(
 	e deployment.Environment,
 	cfg DeployProtocolContractsInput,
@@ -288,6 +315,7 @@ func deployProtocolContractsOnChains(
 				return res, fmt.Errorf("chain %d: %w", sel, transferErr)
 			}
 			res.BatchOps = append(res.BatchOps, handover.BatchOps...)
+			res.RMNBatchOps = append(res.RMNBatchOps, handover.RMNBatchOps...)
 		}
 		// The timelock accepts ownership before running the writes deferred to it.
 		res.BatchOps = append(res.BatchOps, report.Output.BatchOps...)
@@ -297,7 +325,7 @@ func deployProtocolContractsOnChains(
 }
 
 // transferToTimelocks transfers refs to the RBAC timelock and rmnRefs to the RMN
-// timelock.
+// timelock. Their acceptances come back in BatchOps and RMNBatchOps.
 func transferToTimelocks(
 	e deployment.Environment,
 	sel uint64,
@@ -306,16 +334,17 @@ func transferToTimelocks(
 ) (deployResult, error) {
 	rmnInput := mcmsInput
 	rmnInput.Qualifier = ccipcommon.RMNTimelockQualifier
+	var res deployResult
 	handovers := []struct {
 		name  string
 		input ccipmcms.Input
 		refs  []datastore.AddressRef
+		ops   *[]mcmstypes.BatchOperation
 	}{
-		{name: "timelock", input: mcmsInput, refs: refs},
-		{name: "RMN timelock", input: rmnInput, refs: rmnRefs},
+		{name: "timelock", input: mcmsInput, refs: refs, ops: &res.BatchOps},
+		{name: "RMN timelock", input: rmnInput, refs: rmnRefs, ops: &res.RMNBatchOps},
 	}
 
-	var res deployResult
 	for _, h := range handovers {
 		if len(h.refs) == 0 {
 			continue
@@ -326,7 +355,7 @@ func transferToTimelocks(
 		if err != nil {
 			return res, fmt.Errorf("failed to transfer ownership to %s: %w", h.name, err)
 		}
-		res.BatchOps = append(res.BatchOps, ops...)
+		*h.ops = append(*h.ops, ops...)
 	}
 	return res, nil
 }

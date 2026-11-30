@@ -118,13 +118,53 @@ func timelockOwnedDeployInput(sel uint64) DeployProtocolContractsInput {
 func proposalTargets(t *testing.T, out deployment.ChangesetOutput) []string {
 	t.Helper()
 	require.Len(t, out.MCMSTimelockProposals, 1)
+	return proposalTargetsAt(t, out, 0)
+}
+
+func proposalTargetsAt(t *testing.T, out deployment.ChangesetOutput, i int) []string {
+	t.Helper()
+	require.Greater(t, len(out.MCMSTimelockProposals), i)
 	var targets []string
-	for _, op := range out.MCMSTimelockProposals[0].Operations {
+	for _, op := range out.MCMSTimelockProposals[i].Operations {
 		for _, tx := range op.Transactions {
 			targets = append(targets, tx.To)
 		}
 	}
 	return targets
+}
+
+const rmnTimelockAddr = "0x00000000000000000000000000000000000A71C0"
+
+// qualifierMCMSReader resolves a different timelock for the RMN qualifier, so a
+// test can tell which timelock each proposal targets.
+type qualifierMCMSReader struct{ stubMCMSReader }
+
+func (qualifierMCMSReader) GetTimelockRef(_ deployment.Environment, sel uint64, in mcmsutil.Input) (datastore.AddressRef, error) {
+	if in.Qualifier == ccipcommon.RMNTimelockQualifier {
+		return datastore.AddressRef{ChainSelector: sel, Address: rmnTimelockAddr}, nil
+	}
+	return datastore.AddressRef{ChainSelector: sel, Address: stubTimelockAddr}, nil
+}
+
+func useQualifierMCMSReader(t *testing.T) {
+	t.Helper()
+	readers := ccipchangesets.NewMCMSReaderRegistry()
+	readers.RegisterMCMSReader(chainsel.FamilyEVM, qualifierMCMSReader{})
+	prev := mcmsReaders
+	mcmsReaders = func() *ccipchangesets.MCMSReaderRegistry { return readers }
+	t.Cleanup(func() { mcmsReaders = prev })
+}
+
+// requireTimelockProposals checks that out holds one proposal for the RBAC
+// timelock with rbacTargets, then one for the RMN timelock with rmnTargets.
+func requireTimelockProposals(t *testing.T, out deployment.ChangesetOutput, sel uint64, rbacTargets, rmnTargets []string) {
+	t.Helper()
+	require.Len(t, out.MCMSTimelockProposals, 2, "a proposal targets one timelock per chain")
+	chain := mcmstypes.ChainSelector(sel)
+	require.Equal(t, stubTimelockAddr, out.MCMSTimelockProposals[0].TimelockAddresses[chain])
+	require.ElementsMatch(t, rbacTargets, proposalTargetsAt(t, out, 0))
+	require.Equal(t, rmnTimelockAddr, out.MCMSTimelockProposals[1].TimelockAddresses[chain])
+	require.ElementsMatch(t, rmnTargets, proposalTargetsAt(t, out, 1))
 }
 
 func TestDeployProtocolContracts_Validation_TimelockOwnedRequiresMCMS(t *testing.T) {
@@ -185,6 +225,7 @@ func TestDeployProtocolContracts_Apply_TransfersOwnershipToTimelocks(t *testing.
 	sel := chainsel.TEST_90000001.Selector
 	registerOutputAdapter(t, handoverDeployOutput(sel))
 	calls := stubTransferToTimelock(t, nil)
+	useQualifierMCMSReader(t)
 
 	out, err := DeployProtocolContracts().Apply(newTestEnvForApply(t, "nop", []uint64{sel}), timelockOwnedDeployInput(sel))
 	require.NoError(t, err)
@@ -196,9 +237,12 @@ func TestDeployProtocolContracts_Apply_TransfersOwnershipToTimelocks(t *testing.
 	require.Equal(t, handoverRMNAddr, (*calls)[1].refs[0].Address)
 
 	require.Equal(t,
-		[]string{handoverTransferAddr, handoverTransferAddr, handoverDeferredAddr},
-		proposalTargets(t, out),
+		[]string{handoverTransferAddr, handoverDeferredAddr},
+		proposalTargetsAt(t, out, 0),
 		"the timelock accepts ownership before the deferred write, and nothing else is proposed")
+	requireTimelockProposals(t, out, sel,
+		[]string{handoverTransferAddr, handoverDeferredAddr},
+		[]string{handoverTransferAddr})
 
 	refs, err := out.DataStore.Addresses().Fetch()
 	require.NoError(t, err)

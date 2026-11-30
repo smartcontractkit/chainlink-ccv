@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"slices"
 
-	ccipchangesets "github.com/smartcontractkit/chainlink-ccip/deployment/utils/changesets"
 	ccipmcms "github.com/smartcontractkit/chainlink-ccip/deployment/utils/mcms"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
@@ -85,17 +84,10 @@ func DeployCommitteeVerifier() deployment.ChangeSetV2[DeployCommitteeVerifierInp
 	apply := func(e deployment.Environment, cfg DeployCommitteeVerifierInput) (deployment.ChangesetOutput, error) {
 		ds := datastore.NewMemoryDataStore()
 		res, err := deployCommitteeVerifiersOnChains(e, cfg, ds)
-		if err == nil {
-			err = requireMCMSForBatchOps(res.BatchOps, cfg.MCMS)
-		}
 		if err != nil {
 			return deployment.ChangesetOutput{Reports: res.Reports, DataStore: ds}, err
 		}
-		return ccipchangesets.NewOutputBuilder(e, mcmsReaders()).
-			WithReports(res.Reports).
-			WithBatchOps(res.BatchOps).
-			WithDataStore(ds).
-			Build(cfg.mcmsInput())
+		return buildOutput(e, ds, res, cfg.MCMS)
 	}
 
 	return deployment.CreateChangeSet(apply, validate)

@@ -139,11 +139,12 @@ func TestOnboardChain_Validation_RejectsSeparateCommitteeVerifierMCMS(t *testing
 	require.ErrorContains(t, err, "set ProtocolContracts.MCMS, not CommitteeVerifiers.MCMS")
 }
 
-func TestOnboardChain_Apply_OneProposalForBothPhases(t *testing.T) {
+func TestOnboardChain_Apply_OneProposalPerTimelock(t *testing.T) {
 	sel := chainsel.TEST_90000001.Selector
 	registerOutputAdapter(t, handoverDeployOutput(sel))
 	registerOutputCommitteeVerifierAdapter(t, verifierDeployOutput(sel))
 	calls := stubTransferToTimelock(t, nil)
+	useQualifierMCMSReader(t)
 
 	cv := validInput([]uint64{sel})
 	cv.MCMS = nil
@@ -153,9 +154,9 @@ func TestOnboardChain_Apply_OneProposalForBothPhases(t *testing.T) {
 	})
 	require.NoError(t, err)
 	require.Len(t, *calls, 3, "protocol contracts, RMN and committee verifier handovers")
-	require.ElementsMatch(t,
-		[]string{handoverDeferredAddr, handoverTransferAddr, handoverTransferAddr, handoverDeferredAddr, handoverTransferAddr},
-		proposalTargets(t, out))
+	requireTimelockProposals(t, out, sel,
+		[]string{handoverTransferAddr, handoverDeferredAddr, handoverTransferAddr, handoverDeferredAddr},
+		[]string{handoverTransferAddr})
 }
 
 // Environments without MCMS keep the deployer as owner and need no MCMS input.

@@ -2,7 +2,7 @@
 
 ## Executive Summary
 
-- `DeployProtocolContracts`, `DeployCommitteeVerifier` and `OnboardChain` transfer the deployed contracts to the CLLCCIP timelock when `DeployerKeyOwned` is false, and return the transfer, the acceptance and the adapter's deferred writes as one MCMS timelock proposal.
+- `DeployProtocolContracts`, `DeployCommitteeVerifier` and `OnboardChain` transfer the deployed contracts to the CLLCCIP timelock when `DeployerKeyOwned` is false, and return the transfer, the acceptance and the adapter's deferred writes as MCMS timelock proposals: one for the CLLCCIP timelock and, when RMN contracts are handed over, one for the RMNMCMS timelock.
 - Before this change they kept only the deployed addresses: they dropped the adapter's ownership refs and `BatchOps`, so a default run left every contract with the deployer key and still reported success, and writes deferred to MCMS were lost.
 - Affects callers of the three changesets and every `CommitteeVerifierDeployAdapter` and `ProtocolContractsDeployAdapter` implementation.
 - Breaking: `DeployCommitteeVerifierPerChainCfg.DeployerKeyOwned` is new and defaults to false, so a `DeployCommitteeVerifier` input that does not set it now needs `MCMS`.
@@ -91,7 +91,7 @@ ccvchangesets.DeployCommitteeVerifierInput{
 
 ### Proposal contents
 
-- **One proposal per run** — the transfer and acceptance come first, then the adapter's deferred writes, so the timelock owns the contracts before it runs them. After the proposal executes, a re-run proposes nothing.
+- **One proposal per timelock** — a timelock proposal targets one timelock per chain, so the RMNMCMS acceptances get their own proposal (built with qualifier `RMNMCMS`) next to the CLLCCIP one. In each, the transfer and acceptance come first, then the adapter's deferred writes, so the timelock owns the contracts before it runs them. After the proposals execute, a re-run proposes nothing.
   - If the handover fails, the deployed refs are still returned so a retry finds the contracts. Rollback: `deploy.TransferOwnershipChangeset`, executed by the timelock.
 
 ## Compatibility & Requirements
