@@ -117,7 +117,7 @@ func newEVMSignerPool(keys []*ecdsa.PrivateKey, chainID *big.Int) (*evmSignerPoo
 // NextUser returns the next wallet, round-robin.
 func (p *evmSignerPool) NextUser() *bind.TransactOpts {
 	idx := p.index.Add(1) - 1
-	return p.users[idx%uint32(len(p.users))] //nolint:gosec // len validated >= 2 at construction
+	return p.users[idx%uint32(len(p.users))]
 }
 
 // verifyWalletETH fails fast, listing every wallet below the native floor. The check

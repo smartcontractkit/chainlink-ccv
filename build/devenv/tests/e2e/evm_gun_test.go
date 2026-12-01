@@ -165,7 +165,7 @@ func TestEVMSignerPool_RoundRobin(t *testing.T) {
 	require.NoError(t, err)
 
 	seen := make(map[common.Address]int, 3)
-	var order []common.Address
+	order := make([]common.Address, 0, 6)
 	for range 6 {
 		addr := pool.NextUser().From
 		seen[addr]++
