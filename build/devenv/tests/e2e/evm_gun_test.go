@@ -1,12 +1,15 @@
 package e2e
 
 import (
+	"crypto/ecdsa"
 	"math/big"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
 	"github.com/smartcontractkit/chainlink-ccv/build/devenv/tests/e2e/load"
@@ -158,7 +161,7 @@ func TestEVMTXGun_ConcurrentSendAndClose(t *testing.T) {
 }
 
 func TestEVMSignerPool_RoundRobin(t *testing.T) {
-	pool, err := newEVMSignerPool(3, big.NewInt(1))
+	pool, err := newEVMSignerPool(testSignerKeys(t, 3), big.NewInt(1))
 	require.NoError(t, err)
 
 	seen := make(map[common.Address]int, 3)
@@ -177,12 +180,54 @@ func TestEVMSignerPool_RoundRobin(t *testing.T) {
 }
 
 func TestEVMSignerPool_SizeBounds(t *testing.T) {
-	for _, n := range []int{-1, 0, 1, maxEVMSignerPoolSize + 1} {
-		_, err := newEVMSignerPool(n, big.NewInt(1))
+	for _, n := range []int{0, 1} {
+		_, err := newEVMSignerPool(testSignerKeys(t, n), big.NewInt(1))
 		require.Error(t, err, "pool size %d must be rejected", n)
 	}
-	_, err := newEVMSignerPool(2, big.NewInt(1))
+	_, err := newEVMSignerPool(testSignerKeys(t, 2), big.NewInt(1))
 	require.NoError(t, err)
+}
+
+func TestLoadTestSignerKeys(t *testing.T) {
+	keyHexes := []string{
+		"0x1111111111111111111111111111111111111111111111111111111111111111",
+		"2222222222222222222222222222222222222222222222222222222222222222",
+	}
+	t.Run("unset returns nil", func(t *testing.T) {
+		keys, err := loadTestSignerKeys()
+		require.NoError(t, err)
+		require.Nil(t, keys)
+	})
+	t.Run("parses csv with 0x prefix and spaces", func(t *testing.T) {
+		t.Setenv(signerKeysEnvVar, keyHexes[0]+", "+keyHexes[1])
+		keys, err := loadTestSignerKeys()
+		require.NoError(t, err)
+		require.Len(t, keys, 2)
+		want, err := crypto.HexToECDSA(strings.TrimPrefix(keyHexes[0], "0x"))
+		require.NoError(t, err)
+		require.Equal(t, crypto.PubkeyToAddress(want.PublicKey), crypto.PubkeyToAddress(keys[0].PublicKey))
+	})
+	t.Run("rejects duplicates", func(t *testing.T) {
+		t.Setenv(signerKeysEnvVar, keyHexes[0]+","+keyHexes[0])
+		_, err := loadTestSignerKeys()
+		require.ErrorContains(t, err, "duplicates")
+	})
+	t.Run("rejects malformed key", func(t *testing.T) {
+		t.Setenv(signerKeysEnvVar, keyHexes[0]+",zz")
+		_, err := loadTestSignerKeys()
+		require.ErrorContains(t, err, "parse")
+	})
+}
+
+// testSignerKeys builds n throwaway keys for pool construction tests.
+func testSignerKeys(t *testing.T, n int) []*ecdsa.PrivateKey {
+	keys := make([]*ecdsa.PrivateKey, n)
+	for i := range keys {
+		key, err := crypto.GenerateKey()
+		require.NoError(t, err)
+		keys[i] = key
+	}
+	return keys
 }
 
 func TestEVMTXGun_ExecutorArgsFor(t *testing.T) {
@@ -204,23 +249,4 @@ func TestEVMTXGun_ExecutorArgsFor(t *testing.T) {
 
 	_, ok = gun.executorArgsFor(walletB)
 	require.False(t, ok)
-}
-
-func TestLoadTestPoolSize(t *testing.T) {
-	for _, tc := range []struct {
-		env  string
-		want int
-	}{
-		{"", 1},
-		{"1", 1},
-		{"0", 1},
-		{"-5", 1},
-		{"abc", 1},
-		{"2", 2},
-		{"20", 20},
-		{"50", 50}, // parse keeps the value; pool construction rejects it
-	} {
-		t.Setenv(poolSizeEnvVar, tc.env)
-		require.Equal(t, tc.want, loadTestPoolSize(), "env %q", tc.env)
-	}
 }

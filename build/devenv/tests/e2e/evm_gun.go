@@ -2,6 +2,7 @@ package e2e
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"crypto/rand"
 	"fmt"
 	"math/big"
@@ -111,11 +112,6 @@ func (m *EVMTXGun) CloseSentChannel() {
 			case <-done:
 			case <-time.After(receiptDrainBudget):
 				close(m.abandonCh) // stuck fetches: workers stop, late receipts drop
-			}
-			if m.signerPools != nil {
-				for _, pool := range m.signerPools {
-					pool.drain(context.Background())
-				}
 			}
 		}
 		m.closeMu.Lock()
@@ -331,8 +327,12 @@ func (g *EVMTXGun) initFireAndForget(e *deployment.Environment, srcSelectors []u
 		g.evmBackend[selector] = srcChain.Client
 	}
 
-	if poolSize := loadTestPoolSize(); poolSize > 1 {
-		if err := g.initSignerPools(srcSelectors, poolSize); err != nil {
+	signerKeys, err := loadTestSignerKeys()
+	if err != nil {
+		return err
+	}
+	if len(signerKeys) > 0 {
+		if err = g.initSignerPools(srcSelectors, signerKeys); err != nil {
 			return err
 		}
 	}
@@ -344,8 +344,9 @@ func (g *EVMTXGun) initFireAndForget(e *deployment.Environment, srcSelectors []u
 	return nil
 }
 
-// initSignerPools generates and funds a wallet pool per source chain (LOAD_TEST_POOL_SIZE > 1).
-func (g *EVMTXGun) initSignerPools(srcSelectors []uint64, n int) error {
+// initSignerPools funds the env-provided wallet pool per source chain
+// (LOAD_TEST_EVM_SIGNER_KEYS).
+func (g *EVMTXGun) initSignerPools(srcSelectors []uint64, keys []*ecdsa.PrivateKey) error {
 	ctx := context.Background()
 	evmChains := g.e.BlockChains.EVMChains()
 	g.signerPools = make(map[uint64]*evmSignerPool, len(srcSelectors))
@@ -363,7 +364,7 @@ func (g *EVMTXGun) initSignerPools(srcSelectors []uint64, n int) error {
 		if err != nil {
 			return fmt.Errorf("resolve WETH for signer pool %d: %w", selector, err)
 		}
-		pool, err := initEVMSignerPool(ctx, srcChain, common.HexToAddress(wethRef.Address), g.routerAddr[selector], n)
+		pool, err := initEVMSignerPool(ctx, srcChain, common.HexToAddress(wethRef.Address), g.routerAddr[selector], keys)
 		if err != nil {
 			return fmt.Errorf("init signer pool for %d: %w", selector, err)
 		}
