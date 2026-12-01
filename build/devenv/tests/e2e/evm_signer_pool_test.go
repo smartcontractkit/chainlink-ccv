@@ -37,8 +37,8 @@ func addr(i byte) *bind.TransactOpts { return &bind.TransactOpts{From: common.Ad
 
 func TestReleaseWETHUnwrapsAllBalances(t *testing.T) {
 	f := &fakeWETH{balances: map[common.Address]*big.Int{
-		common.Address{1}: big.NewInt(1e18),
-		common.Address{2}: big.NewInt(5e17),
+		{1}: big.NewInt(1e18),
+		{2}: big.NewInt(5e17),
 	}}
 	confirms := 0
 	pool := &evmSignerPool{
@@ -47,12 +47,12 @@ func TestReleaseWETHUnwrapsAllBalances(t *testing.T) {
 		confirm: func(*types.Transaction) (uint64, error) { confirms++; return 1, nil },
 	}
 	require.NoError(t, pool.releaseWETH(context.Background()))
-	require.Equal(t, []common.Address{common.Address{1}, common.Address{2}}, f.withdraw)
+	require.Equal(t, []common.Address{{1}, {2}}, f.withdraw)
 	require.Equal(t, 2, confirms)
 }
 
 func TestReleaseWETHSkipsZeroBalance(t *testing.T) {
-	f := &fakeWETH{balances: map[common.Address]*big.Int{common.Address{1}: big.NewInt(0)}}
+	f := &fakeWETH{balances: map[common.Address]*big.Int{{1}: big.NewInt(0)}}
 	confirms := 0
 	pool := &evmSignerPool{
 		users:   []*bind.TransactOpts{addr(1)},
@@ -68,7 +68,7 @@ func TestReleaseWETHErrorsPropagate(t *testing.T) {
 	wdErr := errors.New("withdraw")
 	pool := &evmSignerPool{
 		users: []*bind.TransactOpts{addr(1)},
-		weth:  &fakeWETH{balances: map[common.Address]*big.Int{common.Address{1}: big.NewInt(1)}, withdrawErr: wdErr},
+		weth:  &fakeWETH{balances: map[common.Address]*big.Int{{1}: big.NewInt(1)}, withdrawErr: wdErr},
 	}
 	require.ErrorIs(t, pool.releaseWETH(context.Background()), wdErr)
 }
