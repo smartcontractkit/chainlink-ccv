@@ -11,6 +11,7 @@ import (
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 
@@ -62,10 +63,18 @@ func loadTestSignerKeys() ([]*ecdsa.PrivateKey, error) {
 	return keys, nil
 }
 
+// wethUnwrapper is the WETH surface the pool needs.
+type wethUnwrapper interface {
+	BalanceOf(opts *bind.CallOpts, owner common.Address) (*big.Int, error)
+	Withdraw(opts *bind.TransactOpts, wad *big.Int) (*types.Transaction, error)
+}
+
 // evmSignerPool holds pre-funded EOA wallets with round-robin access; mirrors the Solana devenv SignerPool.
 type evmSignerPool struct {
-	users []*bind.TransactOpts
-	index atomic.Uint32
+	users   []*bind.TransactOpts
+	index   atomic.Uint32
+	weth    wethUnwrapper
+	confirm cldfevm.ConfirmFunc
 }
 
 // initEVMSignerPool verifies each wallet is funded and wraps + approves WETH for fees.
@@ -83,6 +92,8 @@ func initEVMSignerPool(ctx context.Context, chain cldfevm.Chain, wethAddr, route
 	if err != nil {
 		return nil, fmt.Errorf("bind WETH %s for selector %d: %w", wethAddr, chain.Selector, err)
 	}
+	pool.weth = weth
+	pool.confirm = chain.Confirm
 
 	if err := verifyWalletETH(ctx, chain, pool.users); err != nil {
 		return nil, err
@@ -168,6 +179,32 @@ func ensureWalletWETH(ctx context.Context, chain cldfevm.Chain, weth *weth9.WETH
 	}
 	if _, err := chain.Confirm(tx); err != nil {
 		return fmt.Errorf("confirm WETH approve: %w", err)
+	}
+	return nil
+}
+
+// releaseWETH unwraps each wallet's WETH back to native. Fees were charged at
+// send time, so remaining WETH is surplus.
+func (p *evmSignerPool) releaseWETH(ctx context.Context) error {
+	for i, user := range p.users {
+		bal, err := p.weth.BalanceOf(&bind.CallOpts{Context: ctx}, user.From)
+		if err != nil {
+			return fmt.Errorf("read WETH balance for wallet %d: %w", i, err)
+		}
+		if bal.Sign() == 0 {
+			continue
+		}
+		tx, err := p.weth.Withdraw(user, bal)
+		if err != nil {
+			return fmt.Errorf("withdraw WETH for wallet %d: %w", i, err)
+		}
+		if _, err := p.confirm(tx); err != nil {
+			return fmt.Errorf("confirm WETH withdraw for wallet %d: %w", i, err)
+		}
+		poolLog.Info().
+			Str("wallet", user.From.Hex()).
+			Str("amountWei", bal.String()).
+			Msg("Unwrapped surplus WETH back to native")
 	}
 	return nil
 }

@@ -387,6 +387,16 @@ func (m *EVMTXGun) SignerPoolAddresses() []common.Address {
 	return addrs
 }
 
+// ReleaseWETH unwraps surplus WETH in every signer pool; call after the send phase.
+func (m *EVMTXGun) ReleaseWETH(ctx context.Context) error {
+	for selector, pool := range m.signerPools {
+		if err := pool.releaseWETH(ctx); err != nil {
+			return fmt.Errorf("release WETH for pool %d: %w", selector, err)
+		}
+	}
+	return nil
+}
+
 // executorArgsFor returns the per-sender override or the fixed params; ok=false
 // when overrides exist but this sender is unmapped.
 func (m *EVMTXGun) executorArgsFor(sender common.Address) (any, bool) {
