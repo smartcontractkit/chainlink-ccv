@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/rand"
+	"errors"
 	"fmt"
 	"math/big"
 	"strconv"
@@ -50,24 +51,13 @@ type GasKey struct {
 // Compile time interface conformance check.
 var _ load.LoadGun = (*EVMTXGun)(nil)
 
-type EVMTXGun struct {
-	cfg           *ccv.Cfg
-	testConfig    *load.TestProfileConfig
-	e             *deployment.Environment
-	selectors     []uint64
-	impl          map[uint64]cciptestinterfaces.CCIP17
-	sentMsgSet    map[load.SentMessage]struct{}
-	srcSelectors  []uint64
-	destSelectors []uint64
-	seqNosMu      sync.Mutex
-	sentMsgCh     chan load.SentMessage // Channel for real-time message notifications
-	closeOnce     sync.Once             // Ensure channel is closed only once
-	// closeMu guards CloseSentChannel: wasp abandons timed-out Call goroutines, so a straggler can reach a send after teardown.
-	closeMu            sync.RWMutex
-	closed             bool
-	shutdownCh         chan struct{} // wakes senders parked on full channels during teardown
-	abandonCh          chan struct{} // stops receipt workers when the drain budget expires
-	nonce              sync.Map      // map[NonceKey]*uint64
+// gunConfig is the wiring frozen by the constructors; Call goroutines read it concurrently and never write it.
+type gunConfig struct {
+	testConfig         *load.TestProfileConfig
+	e                  *deployment.Environment
+	impl               map[uint64]cciptestinterfaces.CCIP17
+	srcSelectors       []uint64
+	destSelectors      []uint64
 	messageProfiles    []load.MessageProfileConfig
 	userSelector       map[uint64]func() *bind.TransactOpts
 	executorArgsParams any // optional, passed to BuildV3ExtraArgs
@@ -83,17 +73,48 @@ type EVMTXGun struct {
 	routerAddr    map[uint64]common.Address
 	onRampFilter  map[uint64]*onramp.OnRampFilterer
 	evmBackend    map[uint64]evmChainBackend
-	gasLimit      sync.Map // map[GasKey]uint64
 	ccipSentTopic common.Hash
-	pendingCh     chan pendingTx
-	fafWg         sync.WaitGroup
-	signerPools   map[uint64]*evmSignerPool // nil for single-deployer runs
+}
+
+// EVMTXGun is a load gun that sends CCIP messages from EVM source chains.
+//
+// Send modes:
+//   - Normal: Call waits for the receipt, then publishes the sent message.
+//   - Fire-and-forget (WithFireAndForget): Call submits the tx and returns
+//     immediately. Use it under high load: waiting for receipts in Call holds
+//     gun goroutines and RPC calls can time out before the tx lands. Receipt
+//     workers then poll each pending tx, and on landing publish the CCIP
+//     message ID with the block timestamp, so the run summary stays complete.
+//
+// Multiple senders: set LOAD_TEST_EVM_SIGNER_KEYS (comma-separated hex private
+// keys) to spread sends across a wallet pool instead of the single deployer.
+// Call PrepareSignerPools before sending; it wraps and approves WETH for fees.
+// ReleaseWETH unwraps the surplus at teardown.
+
+type EVMTXGun struct {
+	gunConfig
+	sentMsgCh chan load.SentMessage // Channel for real-time message notifications
+	closeOnce sync.Once             // Ensure channel is closed only once
+	// closeMu guards CloseSentChannel: wasp abandons timed-out Call goroutines, so a straggler can reach a send after teardown.
+	closeMu     sync.RWMutex
+	closed      bool
+	shutdownCh  chan struct{} // wakes senders parked on full channels during teardown
+	abandonCh   chan struct{} // stops receipt workers when the drain budget expires
+	nonce       sync.Map      // map[NonceKey]*uint64
+	gasLimit    sync.Map      // map[GasKey]uint64
+	pendingCh   chan pendingTx
+	fafWg       sync.WaitGroup
+	signerPools map[uint64]*evmSignerPool // nil for single-deployer runs
+	// signerKeys holds LOAD_TEST_EVM_SIGNER_KEYS; nil disables the pool.
+	signerKeys []*ecdsa.PrivateKey
+	pending    sync.Map // map[common.Hash]pendingTx
 }
 
 // receiptDrainBudget bounds the FAF receipt wait at close so a stuck fetch can't stall teardown.
 var receiptDrainBudget = 30 * time.Second
 
 // CloseSentChannel closes the sent messages channel to signal no more messages will be sent.
+// Unsettled fire-and-forget submissions are published as failed sends before the close.
 func (m *EVMTXGun) CloseSentChannel() {
 	m.closeOnce.Do(func() {
 		// close(shutdownCh) first: parked Call senders hold closeMu.RLock.
@@ -116,46 +137,44 @@ func (m *EVMTXGun) CloseSentChannel() {
 		}
 		m.closeMu.Lock()
 		defer m.closeMu.Unlock()
+		m.sweepPendingLocked()
 		close(m.sentMsgCh)
 	})
 }
 
+// sweepPendingLocked accounts for submissions that never settled as failed sends.
+// Entries stay in the map: ReleaseWETH skips those wallets because their tx may still mine.
+// Sends are non-blocking so teardown stays bounded when no consumer drains the channel.
+func (m *EVMTXGun) sweepPendingLocked() {
+	m.pending.Range(func(_, v any) bool {
+		select {
+		case m.sentMsgCh <- failedPending(v.(pendingTx), time.Now()):
+		default:
+		}
+		return true
+	})
+}
+
+// sendPending stores the submission under closeMu before queuing, so the close sweep never misses it.
 func (m *EVMTXGun) sendPending(p pendingTx) {
-	sendIfOpen(m, m.pendingCh, p)
-}
-
-func (m *EVMTXGun) sendSent(msg load.SentMessage) {
-	sendIfOpen(m, m.sentMsgCh, msg)
-}
-
-// closeMu is held through the send so the close cannot race it.
-func sendIfOpen[T any](m *EVMTXGun, ch chan T, v T) {
 	m.closeMu.RLock()
 	defer m.closeMu.RUnlock()
 	if m.closed {
 		return
 	}
+	m.pending.Store(p.txHash, p)
 	select {
-	case ch <- v:
+	case m.pendingCh <- p:
 	case <-m.shutdownCh:
 	}
 }
 
-// closeMu held through the send: close(sentMsgCh) can't race a mid-fetch worker.
-// Abandon checked first so drops are deterministic; non-blocking send first so the
-// parked select doesn't drop randomly once shutdownCh closes.
-func (m *EVMTXGun) publishSent(msg load.SentMessage) {
+// publish pushes a settled send from the Call path, holding closeMu through the send.
+func (m *EVMTXGun) publish(msg load.SentMessage) {
 	m.closeMu.RLock()
 	defer m.closeMu.RUnlock()
-	select {
-	case <-m.abandonCh:
+	if m.closed {
 		return
-	default:
-	}
-	select {
-	case m.sentMsgCh <- msg:
-		return
-	default:
 	}
 	select {
 	case m.sentMsgCh <- msg:
@@ -168,7 +187,7 @@ func (m *EVMTXGun) SentMessages() <-chan load.SentMessage {
 	return m.sentMsgCh
 }
 
-func NewEVMTransactionGun(cfg *ccv.Cfg, e *deployment.Environment, selectors []uint64, impls map[uint64]cciptestinterfaces.CCIP17, srcSelectors, destSelectors []uint64) (*EVMTXGun, error) {
+func NewEVMTransactionGun(_ *ccv.Cfg, e *deployment.Environment, _ []uint64, impls map[uint64]cciptestinterfaces.CCIP17, srcSelectors, destSelectors []uint64) (*EVMTXGun, error) {
 	userSelector := make(map[uint64]func() *bind.TransactOpts)
 	for _, chain := range srcSelectors {
 		evmImpl, ok := impls[chain].(evm.EVMOptions)
@@ -178,17 +197,16 @@ func NewEVMTransactionGun(cfg *ccv.Cfg, e *deployment.Environment, selectors []u
 		userSelector[chain] = evmImpl.GetRoundRobinUser()
 	}
 	return &EVMTXGun{
-		cfg:           cfg,
-		e:             e,
-		selectors:     selectors,
-		impl:          impls,
-		sentMsgSet:    make(map[load.SentMessage]struct{}),
-		sentMsgCh:     make(chan load.SentMessage, load.SentMessageChannelBufferSize),
-		shutdownCh:    make(chan struct{}),
-		abandonCh:     make(chan struct{}),
-		srcSelectors:  srcSelectors,
-		destSelectors: destSelectors,
-		userSelector:  userSelector,
+		gunConfig: gunConfig{
+			e:             e,
+			impl:          impls,
+			srcSelectors:  srcSelectors,
+			destSelectors: destSelectors,
+			userSelector:  userSelector,
+		},
+		sentMsgCh:  make(chan load.SentMessage, load.SentMessageChannelBufferSize),
+		shutdownCh: make(chan struct{}),
+		abandonCh:  make(chan struct{}),
 	}, nil
 }
 
@@ -235,17 +253,14 @@ func WithFireAndForget() EVMTXGunOption {
 }
 
 func NewEVMTransactionGunFromTestConfig(cfg *ccv.Cfg, testProfile *load.TestProfileConfig, messageProfiles []load.MessageProfileConfig, e *deployment.Environment, impls map[uint64]cciptestinterfaces.CCIP17, opts ...EVMTXGunOption) (*EVMTXGun, error) {
-	selectors := make([]uint64, 0, len(testProfile.ChainsAsSource)+len(testProfile.ChainsAsDest))
 	srcSelectors := make([]uint64, 0, len(testProfile.ChainsAsSource))
 	destSelectors := make([]uint64, 0, len(testProfile.ChainsAsDest))
 	for _, chain := range testProfile.ChainsAsSource {
 		chainSelector, _ := strconv.ParseUint(chain.Selector, 10, 64)
-		selectors = append(selectors, chainSelector)
 		srcSelectors = append(srcSelectors, chainSelector)
 	}
 	for _, chain := range testProfile.ChainsAsDest {
 		chainSelector, _ := strconv.ParseUint(chain.Selector, 10, 64)
-		selectors = append(selectors, chainSelector)
 		destSelectors = append(destSelectors, chainSelector)
 	}
 
@@ -257,19 +272,18 @@ func NewEVMTransactionGunFromTestConfig(cfg *ccv.Cfg, testProfile *load.TestProf
 	}
 
 	g := &EVMTXGun{
-		cfg:             cfg,
-		testConfig:      testProfile,
-		e:               e,
-		selectors:       selectors,
-		impl:            impls,
-		sentMsgSet:      make(map[load.SentMessage]struct{}),
-		sentMsgCh:       make(chan load.SentMessage, load.SentMessageChannelBufferSize),
-		shutdownCh:      make(chan struct{}),
-		abandonCh:       make(chan struct{}),
-		srcSelectors:    srcSelectors,
-		destSelectors:   destSelectors,
-		messageProfiles: messageProfiles,
-		userSelector:    userSelector,
+		gunConfig: gunConfig{
+			testConfig:      testProfile,
+			e:               e,
+			impl:            impls,
+			srcSelectors:    srcSelectors,
+			destSelectors:   destSelectors,
+			messageProfiles: messageProfiles,
+			userSelector:    userSelector,
+		},
+		sentMsgCh:  make(chan load.SentMessage, load.SentMessageChannelBufferSize),
+		shutdownCh: make(chan struct{}),
+		abandonCh:  make(chan struct{}),
 	}
 	for _, opt := range opts {
 		if opt != nil {
@@ -331,11 +345,7 @@ func (g *EVMTXGun) initFireAndForget(e *deployment.Environment, srcSelectors []u
 	if err != nil {
 		return err
 	}
-	if len(signerKeys) > 0 {
-		if err = g.initSignerPools(srcSelectors, signerKeys); err != nil {
-			return err
-		}
-	}
+	g.signerKeys = signerKeys // pool I/O is deferred to PrepareSignerPools; constructors do no RPC
 
 	for range load.FAFReceiptWorkers {
 		g.fafWg.Add(1)
@@ -344,33 +354,47 @@ func (g *EVMTXGun) initFireAndForget(e *deployment.Environment, srcSelectors []u
 	return nil
 }
 
-// initSignerPools funds the env-provided wallet pool per source chain
-// (LOAD_TEST_EVM_SIGNER_KEYS).
-func (g *EVMTXGun) initSignerPools(srcSelectors []uint64, keys []*ecdsa.PrivateKey) error {
-	ctx := context.Background()
-	evmChains := g.e.BlockChains.EVMChains()
-	g.signerPools = make(map[uint64]*evmSignerPool, len(srcSelectors))
-	for _, selector := range srcSelectors {
-		srcChain, ok := evmChains[selector]
-		if !ok {
-			return fmt.Errorf("EVM chain %d not found in CLDF environment", selector)
-		}
-		wethRef, err := g.e.DataStore.Addresses().Get(
-			datastore.NewAddressRefKey(
-				selector,
-				datastore.ContractType(weth.ContractType),
-				semver.MustParse(weth.Deploy.Version()),
-				""))
+// PrepareSignerPools funds and approves the LOAD_TEST_EVM_SIGNER_KEYS wallets per source chain.
+// Call with a cancellable ctx before sending; a per-source failure degrades to the deployer sender.
+// An error is returned only when no pool initializes.
+func (g *EVMTXGun) PrepareSignerPools(ctx context.Context) error {
+	if len(g.signerKeys) == 0 {
+		return nil
+	}
+	g.signerPools = make(map[uint64]*evmSignerPool, len(g.srcSelectors))
+	var errs []error
+	for _, selector := range g.srcSelectors {
+		pool, err := g.initSignerPool(ctx, selector)
 		if err != nil {
-			return fmt.Errorf("resolve WETH for signer pool %d: %w", selector, err)
-		}
-		pool, err := initEVMSignerPool(ctx, srcChain, common.HexToAddress(wethRef.Address), g.routerAddr[selector], keys)
-		if err != nil {
-			return fmt.Errorf("init signer pool for %d: %w", selector, err)
+			poolLog.Warn().Uint64("chainSelector", selector).Err(err).
+				Msg("Signer pool init failed; source degrades to deployer sender")
+			errs = append(errs, fmt.Errorf("init signer pool for %d: %w", selector, err))
+			continue
 		}
 		g.signerPools[selector] = pool
 	}
+	if len(g.signerPools) == 0 {
+		return errors.Join(errs...)
+	}
 	return nil
+}
+
+// initSignerPool verifies funding and wraps + approves WETH for one source chain.
+func (g *EVMTXGun) initSignerPool(ctx context.Context, selector uint64) (*evmSignerPool, error) {
+	srcChain, ok := g.e.BlockChains.EVMChains()[selector]
+	if !ok {
+		return nil, fmt.Errorf("EVM chain %d not found in CLDF environment", selector)
+	}
+	wethRef, err := g.e.DataStore.Addresses().Get(
+		datastore.NewAddressRefKey(
+			selector,
+			datastore.ContractType(weth.ContractType),
+			semver.MustParse(weth.Deploy.Version()),
+			""))
+	if err != nil {
+		return nil, fmt.Errorf("resolve WETH for signer pool %d: %w", selector, err)
+	}
+	return initEVMSignerPool(ctx, srcChain, common.HexToAddress(wethRef.Address), g.routerAddr[selector], g.signerKeys)
 }
 
 // SignerPoolAddresses returns all pool wallet addresses, or nil when the pool is disabled.
@@ -388,9 +412,16 @@ func (m *EVMTXGun) SignerPoolAddresses() []common.Address {
 }
 
 // ReleaseWETH unwraps surplus WETH in every signer pool; call after the send phase.
+// Wallets with unsettled fire-and-forget txs are skipped: their fee is charged when
+// the tx mines, and an early withdraw would revert it.
 func (m *EVMTXGun) ReleaseWETH(ctx context.Context) error {
+	busy := make(map[common.Address]struct{})
+	m.pending.Range(func(_, v any) bool {
+		busy[v.(pendingTx).from] = struct{}{}
+		return true
+	})
 	for selector, pool := range m.signerPools {
-		if err := pool.releaseWETH(ctx); err != nil {
+		if err := pool.releaseWETH(ctx, busy); err != nil {
 			return fmt.Errorf("release WETH for pool %d: %w", selector, err)
 		}
 	}
@@ -461,6 +492,9 @@ func (m *EVMTXGun) gasLimitFor(srcSelector, destSelector uint64, evmMsg routerwr
 
 // Call implements example gun call, assertions on response bodies should be done here.
 func (m *EVMTXGun) Call(_ *wasp.Generator) *wasp.Response {
+	if m.signerKeys != nil && len(m.signerPools) == 0 {
+		return &wasp.Response{Error: "no signer pool prepared; call PrepareSignerPools before sending", Failed: true}
+	}
 	ctx := context.Background()
 	sentTime := time.Now()
 	srcSelector, err := m.SelectSourceSelector()
@@ -550,6 +584,7 @@ func (m *EVMTXGun) Call(_ *wasp.Generator) *wasp.Response {
 			txHash:       tx.Hash(),
 			srcSelector:  srcSelector,
 			destSelector: destSelector,
+			from:         sender.From,
 		})
 		return &wasp.Response{Data: tx.Hash().Hex()}
 	}
@@ -563,13 +598,7 @@ func (m *EVMTXGun) Call(_ *wasp.Generator) *wasp.Response {
 		return &wasp.Response{Error: fmt.Errorf("failed to send message: %w", err).Error(), Failed: true}
 	}
 
-	// Record the actual sequence number from the sent event
-	m.seqNosMu.Lock()
-	m.sentMsgSet[load.SentMessage{SeqNo: uint64(sentEvent.Message.SequenceNumber), MessageID: sentEvent.MessageID, SentTime: sentTime, ChainPair: load.SrcDest{Src: srcSelector, Dest: destSelector}}] = struct{}{}
-	m.seqNosMu.Unlock()
-
-	// Push to channel for verification
-	m.sendSent(load.SentMessage{SeqNo: uint64(sentEvent.Message.SequenceNumber), MessageID: sentEvent.MessageID, SentTime: sentTime, ChainPair: load.SrcDest{Src: srcSelector, Dest: destSelector}})
+	m.publish(load.SentMessage{SeqNo: uint64(sentEvent.Message.SequenceNumber), MessageID: sentEvent.MessageID, SentTime: sentTime, ChainPair: load.SrcDest{Src: srcSelector, Dest: destSelector}})
 
 	return &wasp.Response{Data: "ok"}
 }
@@ -753,6 +782,7 @@ type pendingTx struct {
 	txHash       common.Hash
 	srcSelector  uint64
 	destSelector uint64
+	from         common.Address
 }
 
 func (g *EVMTXGun) receiptWorker() {
@@ -769,7 +799,7 @@ func (g *EVMTXGun) receiptWorker() {
 			func() {
 				defer func() {
 					if r := recover(); r != nil {
-						g.sendFailed(p, time.Now())
+						g.failPending(p, time.Now())
 					}
 				}()
 				g.processReceipt(p)
@@ -798,7 +828,7 @@ func (g *EVMTXGun) processReceipt(p pendingTx) {
 		if err != nil {
 			select {
 			case <-ctx.Done():
-				g.sendFailed(p, time.Now())
+				g.failPending(p, time.Now())
 				return
 			case <-ticker.C:
 				continue
@@ -821,7 +851,7 @@ func (g *EVMTXGun) processReceipt(p pendingTx) {
 			}
 
 			sentTime := evm.BlockTime(ctx, backend, receipt.BlockNumber)
-			g.publishSent(load.SentMessage{
+			g.deliverPending(p, load.SentMessage{
 				SeqNo:     uint64(decodedMsg.SequenceNumber),
 				MessageID: event.MessageId,
 				SentTime:  sentTime,
@@ -831,18 +861,45 @@ func (g *EVMTXGun) processReceipt(p pendingTx) {
 		}
 
 		// tx mined but no usable CCIPMessageSent event: mark as sent-but-failed
-		g.sendFailed(p, evm.BlockTime(ctx, backend, receipt.BlockNumber))
+		g.failPending(p, evm.BlockTime(ctx, backend, receipt.BlockNumber))
 		return
 	}
 }
 
-// sendFailed pushes a SentMessage with Failed=true to the sentMsgCh.
-func (g *EVMTXGun) sendFailed(p pendingTx, sentTime time.Time) {
-	g.publishSent(load.SentMessage{
+// deliverPending holds closeMu (read) across publish and delete so the close sweep
+// can't double-count; abandon is checked first so late drops are deterministic.
+func (g *EVMTXGun) deliverPending(p pendingTx, msg load.SentMessage) {
+	g.closeMu.RLock()
+	defer g.closeMu.RUnlock()
+	select {
+	case <-g.abandonCh:
+		return
+	default:
+	}
+	select {
+	case g.sentMsgCh <- msg:
+		g.pending.Delete(p.txHash)
+		return
+	default:
+	}
+	select {
+	case g.sentMsgCh <- msg:
+		g.pending.Delete(p.txHash)
+	case <-g.shutdownCh:
+	}
+}
+
+// failPending marks a submission as failed; the tx hash stands in for the message ID.
+func (g *EVMTXGun) failPending(p pendingTx, sentTime time.Time) {
+	g.deliverPending(p, failedPending(p, sentTime))
+}
+
+func failedPending(p pendingTx, sentTime time.Time) load.SentMessage {
+	return load.SentMessage{
 		SeqNo:     0,
 		MessageID: ([32]byte)(p.txHash),
 		SentTime:  sentTime,
 		ChainPair: load.SrcDest{Src: p.srcSelector, Dest: p.destSelector},
 		Failed:    true,
-	})
+	}
 }

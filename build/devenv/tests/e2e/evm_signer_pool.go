@@ -183,10 +183,13 @@ func ensureWalletWETH(ctx context.Context, chain cldfevm.Chain, weth *weth9.WETH
 	return nil
 }
 
-// releaseWETH unwraps each wallet's WETH back to native. Fees were charged at
-// send time, so remaining WETH is surplus.
-func (p *evmSignerPool) releaseWETH(ctx context.Context) error {
+// releaseWETH unwraps each wallet's WETH back to native, skipping busy wallets.
+func (p *evmSignerPool) releaseWETH(ctx context.Context, busy map[common.Address]struct{}) error {
 	for i, user := range p.users {
+		if _, unsettled := busy[user.From]; unsettled {
+			poolLog.Info().Str("wallet", user.From.Hex()).Msg("Skipping WETH unwrap: wallet has unsettled txs")
+			continue
+		}
 		bal, err := p.weth.BalanceOf(&bind.CallOpts{Context: ctx}, user.From)
 		if err != nil {
 			return fmt.Errorf("read WETH balance for wallet %d: %w", i, err)

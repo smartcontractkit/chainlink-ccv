@@ -46,7 +46,7 @@ func TestReleaseWETHUnwrapsAllBalances(t *testing.T) {
 		weth:    f,
 		confirm: func(*types.Transaction) (uint64, error) { confirms++; return 1, nil },
 	}
-	require.NoError(t, pool.releaseWETH(context.Background()))
+	require.NoError(t, pool.releaseWETH(context.Background(), nil))
 	require.Equal(t, []common.Address{{1}, {2}}, f.withdraw)
 	require.Equal(t, 2, confirms)
 }
@@ -59,7 +59,7 @@ func TestReleaseWETHSkipsZeroBalance(t *testing.T) {
 		weth:    f,
 		confirm: func(*types.Transaction) (uint64, error) { confirms++; return 1, nil },
 	}
-	require.NoError(t, pool.releaseWETH(context.Background()))
+	require.NoError(t, pool.releaseWETH(context.Background(), nil))
 	require.Empty(t, f.withdraw)
 	require.Zero(t, confirms)
 }
@@ -70,5 +70,22 @@ func TestReleaseWETHErrorsPropagate(t *testing.T) {
 		users: []*bind.TransactOpts{addr(1)},
 		weth:  &fakeWETH{balances: map[common.Address]*big.Int{{1}: big.NewInt(1)}, withdrawErr: wdErr},
 	}
-	require.ErrorIs(t, pool.releaseWETH(context.Background()), wdErr)
+	require.ErrorIs(t, pool.releaseWETH(context.Background(), nil), wdErr)
+}
+
+func TestReleaseWETHSkipsBusyWallet(t *testing.T) {
+	// Regression: unwrapping a wallet with an unsettled tx would revert that tx's fee payment.
+	f := &fakeWETH{balances: map[common.Address]*big.Int{
+		{1}: big.NewInt(1),
+		{2}: big.NewInt(1),
+	}}
+	pool := &evmSignerPool{
+		users:   []*bind.TransactOpts{addr(1), addr(2)},
+		weth:    f,
+		confirm: func(*types.Transaction) (uint64, error) { return 1, nil },
+	}
+	busy := map[common.Address]struct{}{{1}: {}}
+
+	require.NoError(t, pool.releaseWETH(context.Background(), busy))
+	require.Equal(t, []common.Address{{2}}, f.withdraw)
 }

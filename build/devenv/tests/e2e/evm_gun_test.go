@@ -1,6 +1,7 @@
 package e2e
 
 import (
+	"context"
 	"crypto/ecdsa"
 	"math/big"
 	"strings"
@@ -8,7 +9,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
+	"github.com/ethereum/go-ethereum/core/types"
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
@@ -17,11 +20,11 @@ import (
 
 func newTestEVMTXGun(fireAndForget bool, buf int) *EVMTXGun {
 	return &EVMTXGun{
-		sentMsgCh:     make(chan load.SentMessage, buf),
-		fireAndForget: fireAndForget,
-		pendingCh:     make(chan pendingTx, buf),
-		shutdownCh:    make(chan struct{}),
-		abandonCh:     make(chan struct{}),
+		gunConfig:  gunConfig{fireAndForget: fireAndForget},
+		sentMsgCh:  make(chan load.SentMessage, buf),
+		pendingCh:  make(chan pendingTx, buf),
+		shutdownCh: make(chan struct{}),
+		abandonCh:  make(chan struct{}),
 	}
 }
 
@@ -29,7 +32,7 @@ func TestEVMTXGun_SendBeforeClose(t *testing.T) {
 	for _, faf := range []bool{false, true} {
 		g := newTestEVMTXGun(faf, load.SentMessageChannelBufferSize)
 		g.sendPending(pendingTx{txHash: [32]byte{1}})
-		g.sendSent(load.SentMessage{SeqNo: 1})
+		g.publish(load.SentMessage{SeqNo: 1})
 		require.Len(t, g.pendingCh, 1)
 		require.Len(t, g.sentMsgCh, 1)
 
@@ -37,6 +40,11 @@ func TestEVMTXGun_SendBeforeClose(t *testing.T) {
 		msg, ok := <-g.SentMessages()
 		require.True(t, ok)
 		require.Equal(t, uint64(1), msg.SeqNo)
+		// No worker drains pendingCh in this test; the close sweep must account for it.
+		msg, ok = <-g.SentMessages()
+		require.True(t, ok)
+		require.True(t, msg.Failed)
+		require.Equal(t, [32]byte{1}, msg.MessageID)
 		_, ok = <-g.SentMessages()
 		require.False(t, ok)
 	}
@@ -47,12 +55,12 @@ func TestEVMTXGun_FullBufferShutdown(t *testing.T) {
 	for _, faf := range []bool{false, true} {
 		g := newTestEVMTXGun(faf, 1)
 		g.sendPending(pendingTx{txHash: [32]byte{1}})
-		g.sendSent(load.SentMessage{SeqNo: 1})
+		g.publish(load.SentMessage{SeqNo: 1})
 		var senders sync.WaitGroup
 		for range 8 {
 			senders.Go(func() {
 				g.sendPending(pendingTx{txHash: [32]byte{2}})
-				g.sendSent(load.SentMessage{SeqNo: 2})
+				g.publish(load.SentMessage{SeqNo: 2})
 			})
 		}
 		// Give blocked senders time to park on the full channels.
@@ -83,7 +91,7 @@ func TestEVMTXGun_WorkerPublishDuringShutdown(t *testing.T) {
 	g := newTestEVMTXGun(true, 1)
 	g.fafWg.Go(func() {
 		<-g.shutdownCh // block until teardown begins
-		g.publishSent(load.SentMessage{SeqNo: 1})
+		g.deliverPending(pendingTx{txHash: [32]byte{1}}, load.SentMessage{SeqNo: 1})
 	})
 
 	finished := make(chan struct{})
@@ -125,8 +133,43 @@ func TestEVMTXGun_DrainBudgetExpires(t *testing.T) {
 	}
 
 	// Late publishes must drop, not panic on the closed channel.
-	g.publishSent(load.SentMessage{SeqNo: 1})
+	g.deliverPending(pendingTx{txHash: [32]byte{1}}, load.SentMessage{SeqNo: 1})
 	require.Len(t, g.sentMsgCh, 0)
+}
+
+func TestEVMTXGun_AbandonedPendingSweptAsFailed(t *testing.T) {
+	// Regression: receipts dropped by the abandon path must still count as sent-failed.
+	old := receiptDrainBudget
+	receiptDrainBudget = 50 * time.Millisecond
+	defer func() { receiptDrainBudget = old }()
+
+	g := newTestEVMTXGun(true, load.SentMessageChannelBufferSize)
+	g.fafWg.Go(func() {
+		<-g.abandonCh // simulate a receipt fetch stuck past the budget
+	})
+	g.sendPending(pendingTx{txHash: [32]byte{1}, srcSelector: 1, destSelector: 2, from: common.Address{3}})
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		g.CloseSentChannel()
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("CloseSentChannel hung on an abandoned pending tx")
+	}
+
+	msg, ok := <-g.SentMessages()
+	require.True(t, ok)
+	require.True(t, msg.Failed)
+	require.Equal(t, [32]byte{1}, msg.MessageID)
+	require.Equal(t, load.SrcDest{Src: 1, Dest: 2}, msg.ChainPair)
+	// The swept entry stays so ReleaseWETH can skip the unsettled wallet.
+	_, swept := g.pending.Load(common.Hash{1})
+	require.True(t, swept)
+	_, ok = <-g.SentMessages()
+	require.False(t, ok)
 }
 
 func TestEVMTXGun_SendAfterClose(t *testing.T) {
@@ -135,7 +178,7 @@ func TestEVMTXGun_SendAfterClose(t *testing.T) {
 		g.CloseSentChannel()
 		// Straggler sends after close must be dropped
 		g.sendPending(pendingTx{txHash: [32]byte{1}})
-		g.sendSent(load.SentMessage{SeqNo: 1})
+		g.publish(load.SentMessage{SeqNo: 1})
 		require.Len(t, g.sentMsgCh, 0)
 
 		g.CloseSentChannel() // idempotent
@@ -152,12 +195,39 @@ func TestEVMTXGun_ConcurrentSendAndClose(t *testing.T) {
 				g.sendPending(pendingTx{txHash: [32]byte{2}})
 			})
 			wg.Go(func() {
-				g.sendSent(load.SentMessage{SeqNo: 2})
+				g.publish(load.SentMessage{SeqNo: 2})
 			})
 		}
 		wg.Wait()
 		g.CloseSentChannel()
 	}
+}
+
+func TestEVMTXGun_CallFailsFastWithoutPrepareSignerPools(t *testing.T) {
+	// Regression: keys set but pools unprepared must fail fast, not fall back to the deployer.
+	g := &EVMTXGun{signerKeys: make([]*ecdsa.PrivateKey, 2)}
+
+	resp := g.Call(nil)
+	require.True(t, resp.Failed)
+	require.Contains(t, resp.Error, "PrepareSignerPools")
+}
+
+func TestEVMTXGun_ReleaseWETHSkipsUnsettledSenders(t *testing.T) {
+	// Regression: unwrapping a wallet with an unsettled tx would revert that tx's fee payment.
+	f := &fakeWETH{balances: map[common.Address]*big.Int{
+		{1}: big.NewInt(1e18),
+		{2}: big.NewInt(1e18),
+	}}
+	pool := &evmSignerPool{
+		users:   []*bind.TransactOpts{addr(1), addr(2)},
+		weth:    f,
+		confirm: func(*types.Transaction) (uint64, error) { return 1, nil },
+	}
+	g := &EVMTXGun{signerPools: map[uint64]*evmSignerPool{1: pool}}
+	g.pending.Store(common.Hash{1}, pendingTx{txHash: common.Hash{1}, from: common.Address{1}})
+
+	require.NoError(t, g.ReleaseWETH(context.Background()))
+	require.Equal(t, []common.Address{{2}}, f.withdraw)
 }
 
 func TestEVMSignerPool_RoundRobin(t *testing.T) {
@@ -194,6 +264,7 @@ func TestLoadTestSignerKeys(t *testing.T) {
 		"2222222222222222222222222222222222222222222222222222222222222222",
 	}
 	t.Run("unset returns nil", func(t *testing.T) {
+		t.Setenv(signerKeysEnvVar, "") // force unset: a developer shell may export the var
 		keys, err := loadTestSignerKeys()
 		require.NoError(t, err)
 		require.Nil(t, keys)
@@ -236,7 +307,7 @@ func TestEVMTXGun_ExecutorArgsFor(t *testing.T) {
 	fixed := "fixed-params"
 	overrides := map[common.Address]any{walletA: "args-a"}
 
-	gun := &EVMTXGun{executorArgsParams: fixed}
+	gun := &EVMTXGun{gunConfig: gunConfig{executorArgsParams: fixed}}
 
 	args, ok := gun.executorArgsFor(walletA)
 	require.True(t, ok)
