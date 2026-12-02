@@ -52,6 +52,9 @@ func TestEVMTXGun_SendBeforeClose(t *testing.T) {
 
 func TestEVMTXGun_FullBufferShutdown(t *testing.T) {
 	// Regression: the staging mesh test runs the gun with no consumer; teardown must not hang.
+	old := sweepFlushBudget
+	sweepFlushBudget = 50 * time.Millisecond
+	defer func() { sweepFlushBudget = old }()
 	for _, faf := range []bool{false, true} {
 		g := newTestEVMTXGun(faf, 1)
 		g.sendPending(pendingTx{txHash: [32]byte{1}})
@@ -172,14 +175,128 @@ func TestEVMTXGun_AbandonedPendingSweptAsFailed(t *testing.T) {
 	require.False(t, ok)
 }
 
+func TestEVMTXGun_SweepFlushesToSlowConsumer(t *testing.T) {
+	// Regression: a live-but-behind verifier must still receive swept failures.
+	old := sweepFlushBudget
+	sweepFlushBudget = 2 * time.Second
+	defer func() { sweepFlushBudget = old }()
+
+	g := newTestEVMTXGun(true, 1)
+	g.pendingCh = make(chan pendingTx, 10) // sentMsgCh stays tiny; the pending queue must not block the test
+	g.publish(load.SentMessage{SeqNo: 1})  // fill the sent buffer
+	g.sendPending(pendingTx{txHash: common.Hash{1}})
+	g.sendPending(pendingTx{txHash: common.Hash{2}})
+
+	received := make(chan struct{}, 3)
+	consumerDone := make(chan struct{})
+	go func() {
+		defer close(consumerDone)
+		for range g.SentMessages() {
+			received <- struct{}{}
+			time.Sleep(10 * time.Millisecond) // consumer alive but behind
+		}
+	}()
+
+	g.CloseSentChannel()
+	select {
+	case <-consumerDone:
+	case <-time.After(10 * time.Second):
+		t.Fatal("sweep never finished flushing to the slow consumer")
+	}
+	require.Len(t, received, 3) // prefilled send + two swept failures
+}
+
+func TestEVMTXGun_SweepDropsAfterFlushBudget(t *testing.T) {
+	// Regression: with no consumer, the sweep must give up within the budget and keep entries for ReleaseWETH.
+	old := sweepFlushBudget
+	sweepFlushBudget = 50 * time.Millisecond
+	defer func() { sweepFlushBudget = old }()
+
+	g := newTestEVMTXGun(true, 1)
+	g.publish(load.SentMessage{SeqNo: 1}) // fill the buffer; nobody drains it
+	g.pending.Store(common.Hash{1}, pendingTx{txHash: common.Hash{1}})
+	g.pending.Store(common.Hash{2}, pendingTx{txHash: common.Hash{2}})
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		g.CloseSentChannel()
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("sweep ignored the flush budget")
+	}
+
+	require.Len(t, g.sentMsgCh, 1) // only the prefilled message
+	_, swept := g.pending.Load(common.Hash{1})
+	require.True(t, swept)
+	_, swept = g.pending.Load(common.Hash{2})
+	require.True(t, swept)
+}
+
+// stubBackend blocks receipt fetches until ctx ends; other methods stay nil from the embedded interface.
+type stubBackend struct {
+	evmChainBackend
+}
+
+func (stubBackend) TransactionReceipt(ctx context.Context, _ common.Hash) (*types.Receipt, error) {
+	<-ctx.Done()
+	return nil, ctx.Err()
+}
+
+func TestEVMTXGun_ReceiptTimeoutLeavesPending(t *testing.T) {
+	// Regression: a receipt timeout is not settlement; the tx must stay pending for the sweep and ReleaseWETH.
+	old := fafPollTimeout
+	fafPollTimeout = 50 * time.Millisecond
+	defer func() { fafPollTimeout = old }()
+
+	g := newTestEVMTXGun(true, load.SentMessageChannelBufferSize)
+	g.evmBackend = map[uint64]evmChainBackend{1: stubBackend{}}
+	p := pendingTx{txHash: common.Hash{1}, srcSelector: 1, destSelector: 2, from: common.Address{3}}
+	g.pending.Store(p.txHash, p)
+
+	g.processReceipt(p)
+
+	_, still := g.pending.Load(p.txHash)
+	require.True(t, still, "timed-out tx must stay pending")
+	require.Len(t, g.sentMsgCh, 0, "timeout must not publish; the close sweep reports it")
+}
+
+// panicBackend panics on every receipt fetch; other methods stay nil from the embedded interface.
+type panicBackend struct{ evmChainBackend }
+
+func (panicBackend) TransactionReceipt(context.Context, common.Hash) (*types.Receipt, error) {
+	panic("stub: receipt fetch panics")
+}
+
+func TestEVMTXGun_ReceiptPanicLeavesPending(t *testing.T) {
+	// Regression: a panic is unknown state; the tx must stay pending for the sweep and ReleaseWETH.
+	g := newTestEVMTXGun(true, load.SentMessageChannelBufferSize)
+	g.evmBackend = map[uint64]evmChainBackend{1: panicBackend{}}
+	p := pendingTx{txHash: common.Hash{1}, srcSelector: 1, destSelector: 2, from: common.Address{3}}
+
+	g.fafWg.Add(1) // mirror the production worker start so Done stays balanced
+	g.sendPending(p)
+	close(g.pendingCh)
+	g.receiptWorker() // drains the queue, then exits on the closed channel
+
+	_, still := g.pending.Load(p.txHash)
+	require.True(t, still, "panicked tx must stay pending")
+	require.Len(t, g.sentMsgCh, 0, "panic must not publish; the close sweep reports it")
+}
+
 func TestEVMTXGun_SendAfterClose(t *testing.T) {
 	for _, faf := range []bool{false, true} {
 		g := newTestEVMTXGun(faf, load.SentMessageChannelBufferSize)
 		g.CloseSentChannel()
-		// Straggler sends after close must be dropped
+		// Straggler publishes after close must be dropped...
 		g.sendPending(pendingTx{txHash: [32]byte{1}})
 		g.publish(load.SentMessage{SeqNo: 1})
 		require.Len(t, g.sentMsgCh, 0)
+		// ...but a tx that landed after close stays pending so ReleaseWETH skips its wallet.
+		_, stored := g.pending.Load(common.Hash{1})
+		require.True(t, stored)
 
 		g.CloseSentChannel() // idempotent
 	}

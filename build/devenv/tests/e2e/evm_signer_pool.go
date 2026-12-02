@@ -63,9 +63,11 @@ func loadTestSignerKeys() ([]*ecdsa.PrivateKey, error) {
 	return keys, nil
 }
 
-// wethUnwrapper is the WETH surface the pool needs.
-type wethUnwrapper interface {
+// wethOps is the WETH surface the pool needs.
+type wethOps interface {
 	BalanceOf(opts *bind.CallOpts, owner common.Address) (*big.Int, error)
+	Deposit(opts *bind.TransactOpts) (*types.Transaction, error)
+	Approve(opts *bind.TransactOpts, spender common.Address, amount *big.Int) (*types.Transaction, error)
 	Withdraw(opts *bind.TransactOpts, wad *big.Int) (*types.Transaction, error)
 }
 
@@ -73,7 +75,7 @@ type wethUnwrapper interface {
 type evmSignerPool struct {
 	users   []*bind.TransactOpts
 	index   atomic.Uint32
-	weth    wethUnwrapper
+	weth    wethOps
 	confirm cldfevm.ConfirmFunc
 }
 
@@ -154,7 +156,7 @@ func verifyWalletETH(ctx context.Context, chain cldfevm.Chain, users []*bind.Tra
 
 // ensureWalletWETH wraps the WETH deficit from the wallet's own ETH and approves the router,
 // mirroring ensureUserWETHBalanceAndApproval.
-func ensureWalletWETH(ctx context.Context, chain cldfevm.Chain, weth *weth9.WETH9, user *bind.TransactOpts, routerAddr common.Address) error {
+func ensureWalletWETH(ctx context.Context, chain cldfevm.Chain, weth wethOps, user *bind.TransactOpts, routerAddr common.Address) error {
 	required := big.NewInt(requiredWETHBalanceForLoad)
 
 	wethBal, err := weth.BalanceOf(&bind.CallOpts{Context: ctx}, user.From)
@@ -162,8 +164,11 @@ func ensureWalletWETH(ctx context.Context, chain cldfevm.Chain, weth *weth9.WETH
 		return fmt.Errorf("read WETH balance: %w", err)
 	}
 	if wethBal.Cmp(required) < 0 {
-		user.Value = new(big.Int).Sub(required, wethBal)
-		tx, err := weth.Deposit(user)
+		// Per-op copy: pool transactors ignore the caller's ctx, so Deposit must get it here.
+		depositOpts := *user
+		depositOpts.Value = new(big.Int).Sub(required, wethBal)
+		depositOpts.Context = ctx
+		tx, err := weth.Deposit(&depositOpts)
 		if err != nil {
 			return fmt.Errorf("deposit WETH: %w", err)
 		}
@@ -172,8 +177,9 @@ func ensureWalletWETH(ctx context.Context, chain cldfevm.Chain, weth *weth9.WETH
 		}
 	}
 
-	user.Value = nil
-	tx, err := weth.Approve(user, routerAddr, required)
+	approveOpts := *user
+	approveOpts.Context = ctx
+	tx, err := weth.Approve(&approveOpts, routerAddr, required)
 	if err != nil {
 		return fmt.Errorf("approve router for WETH: %w", err)
 	}
@@ -197,7 +203,10 @@ func (p *evmSignerPool) releaseWETH(ctx context.Context, busy map[common.Address
 		if bal.Sign() == 0 {
 			continue
 		}
-		tx, err := p.weth.Withdraw(user, bal)
+		// Per-op copy so the withdraw RPC honors the caller's deadline.
+		withdrawOpts := *user
+		withdrawOpts.Context = ctx
+		tx, err := p.weth.Withdraw(&withdrawOpts, bal)
 		if err != nil {
 			return fmt.Errorf("withdraw WETH for wallet %d: %w", i, err)
 		}

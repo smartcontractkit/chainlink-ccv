@@ -113,6 +113,15 @@ type EVMTXGun struct {
 // receiptDrainBudget bounds the FAF receipt wait at close so a stuck fetch can't stall teardown.
 var receiptDrainBudget = 30 * time.Second
 
+// sweepFlushBudget bounds the close sweep's wait on a full sentMsgCh: a live-but-slow
+// consumer still gets the failures, a stuck one cannot stall teardown.
+var sweepFlushBudget = 5 * time.Second
+
+// fafPollTimeout is load.FAFPollTimeout as a var so tests can shorten it.
+var fafPollTimeout = load.FAFPollTimeout
+
+var gunLog = ccv.Plog.With().Str("component", "evm-gun").Logger()
+
 // CloseSentChannel closes the sent messages channel to signal no more messages will be sent.
 // Unsettled fire-and-forget submissions are published as failed sends before the close.
 func (m *EVMTXGun) CloseSentChannel() {
@@ -144,15 +153,27 @@ func (m *EVMTXGun) CloseSentChannel() {
 
 // sweepPendingLocked accounts for submissions that never settled as failed sends.
 // Entries stay in the map: ReleaseWETH skips those wallets because their tx may still mine.
-// Sends are non-blocking so teardown stays bounded when no consumer drains the channel.
+// Each send waits up to sweepFlushBudget for a live consumer, then drops with a counted warning.
 func (m *EVMTXGun) sweepPendingLocked() {
+	deadline := time.Now().Add(sweepFlushBudget)
+	dropped := 0
 	m.pending.Range(func(_, v any) bool {
-		select {
-		case m.sentMsgCh <- failedPending(v.(pendingTx), time.Now()):
-		default:
+		if time.Now().Before(deadline) {
+			select {
+			case m.sentMsgCh <- failedPending(v.(pendingTx), time.Now()):
+				return true
+			case <-time.After(time.Until(deadline)):
+			}
 		}
+		// note: a stuck consumer loses these records from run totals;
+		// could consider adding dropped count separately form sent/failed.
+		dropped++
 		return true
 	})
+	if dropped > 0 {
+		gunLog.Warn().Int("dropped", dropped).
+			Msg("SentMsgCh full with no consumer: unsettled txs dropped from run totals")
+	}
 }
 
 // sendPending stores the submission under closeMu before queuing, so the close sweep never misses it.
@@ -160,6 +181,9 @@ func (m *EVMTXGun) sendPending(p pendingTx) {
 	m.closeMu.RLock()
 	defer m.closeMu.RUnlock()
 	if m.closed {
+		// Tx landed after close: keep it pending so ReleaseWETH skips the wallet.
+		// The sweep may still count it; both channels are closed, so no send happens here.
+		m.pending.Store(p.txHash, p)
 		return
 	}
 	m.pending.Store(p.txHash, p)
@@ -799,7 +823,8 @@ func (g *EVMTXGun) receiptWorker() {
 			func() {
 				defer func() {
 					if r := recover(); r != nil {
-						g.failPending(p, time.Now())
+						// Unknown state: stay pending so the sweep reports it and ReleaseWETH skips the wallet.
+						gunLog.Error().Any("panic", r).Str("txHash", p.txHash.Hex()).Msg("receipt worker panicked")
 					}
 				}()
 				g.processReceipt(p)
@@ -809,7 +834,7 @@ func (g *EVMTXGun) receiptWorker() {
 }
 
 func (g *EVMTXGun) processReceipt(p pendingTx) {
-	ctx, cancel := context.WithTimeout(context.Background(), load.FAFPollTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), fafPollTimeout)
 	defer cancel()
 
 	backend := g.evmBackend[p.srcSelector]
@@ -828,7 +853,8 @@ func (g *EVMTXGun) processReceipt(p pendingTx) {
 		if err != nil {
 			select {
 			case <-ctx.Done():
-				g.failPending(p, time.Now())
+				// A poll timeout is not settlement: stay pending.
+				// The close sweep reports it and ReleaseWETH skips the wallet.
 				return
 			case <-ticker.C:
 				continue
