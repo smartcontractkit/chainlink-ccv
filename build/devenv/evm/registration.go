@@ -356,8 +356,8 @@ func registerTokenAdapters() {
 
 // NewCLDFProviderFactory returns a CLDF provider factory for EVM blockchains.
 func NewCLDFProviderFactory() func(context.Context, *blockchain.Input) (cldf_chain.BlockChain, uint64, error) {
-	// 2m: public testnets miss slots; send-to-mine can legitimately exceed 30s.
-	defaultTxTimeout := 2 * time.Minute
+	// 5m: public testnets miss slots; send-to-mine can legitimately exceed 30s.
+	defaultTxTimeout := 5 * time.Minute
 	return func(ctx context.Context, b *blockchain.Input) (cldf_chain.BlockChain, uint64, error) {
 		chainID := b.Out.ChainID
 		rpcWSURL := b.Out.Nodes[0].ExternalWSUrl
