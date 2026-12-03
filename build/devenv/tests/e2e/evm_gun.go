@@ -58,7 +58,7 @@ type gunConfig struct {
 	srcSelectors    []uint64
 	destSelectors   []uint64
 	messageProfiles []load.MessageProfileConfig
-	userSelector    map[uint64]func() *bind.TransactOpts
+
 	// executorArgsForSenders holds the per-wallet executor args passed to BuildV3ExtraArgs.
 	// When set, every pool wallet needs an entry.
 	executorArgsForSenders map[common.Address]any
@@ -235,21 +235,12 @@ func (m *EVMTXGun) SentMessages() <-chan load.SentMessage {
 }
 
 func NewEVMTransactionGun(_ *ccv.Cfg, e *deployment.Environment, _ []uint64, impls map[uint64]cciptestinterfaces.CCIP17, srcSelectors, destSelectors []uint64) (*EVMTXGun, error) {
-	userSelector := make(map[uint64]func() *bind.TransactOpts)
-	for _, chain := range srcSelectors {
-		evmImpl, ok := impls[chain].(evm.EVMOptions)
-		if !ok {
-			return nil, fmt.Errorf("selector %d does not implement EVMOptions", chain)
-		}
-		userSelector[chain] = evmImpl.GetRoundRobinUser()
-	}
 	g := &EVMTXGun{
 		gunConfig: gunConfig{
 			e:             e,
 			impl:          impls,
 			srcSelectors:  srcSelectors,
 			destSelectors: destSelectors,
-			userSelector:  userSelector,
 		},
 		sentMsgCh:  make(chan load.SentMessage, load.SentMessageChannelBufferSize),
 		shutdownCh: make(chan struct{}),
@@ -306,13 +297,6 @@ func NewEVMTransactionGunFromTestConfig(cfg *ccv.Cfg, testProfile *load.TestProf
 		destSelectors = append(destSelectors, chainSelector)
 	}
 
-	userSelector := make(map[uint64]func() *bind.TransactOpts)
-	for _, chain := range srcSelectors {
-		if evmImpl, ok := impls[chain].(evm.EVMOptions); ok {
-			userSelector[chain] = evmImpl.GetRoundRobinUser()
-		}
-	}
-
 	g := &EVMTXGun{
 		gunConfig: gunConfig{
 			testConfig:      testProfile,
@@ -321,7 +305,6 @@ func NewEVMTransactionGunFromTestConfig(cfg *ccv.Cfg, testProfile *load.TestProf
 			srcSelectors:    srcSelectors,
 			destSelectors:   destSelectors,
 			messageProfiles: messageProfiles,
-			userSelector:    userSelector,
 		},
 		sentMsgCh:  make(chan load.SentMessage, load.SentMessageChannelBufferSize),
 		shutdownCh: make(chan struct{}),
@@ -563,10 +546,11 @@ func (m *EVMTXGun) Call(_ *wasp.Generator) *wasp.Response {
 		return &wasp.Response{Error: fmt.Errorf("failed to select message profile: %w", err).Error(), Failed: true}
 	}
 
-	sender := m.userSelector[srcSelector]()
-	if pool := m.signerPools[srcSelector]; pool != nil {
-		sender = pool.NextUser()
+	pool, ok := m.signerPools[srcSelector]
+	if !ok {
+		return &wasp.Response{Error: fmt.Sprintf("no signer pool for selector %d", srcSelector), Failed: true}
 	}
+	sender := pool.NextUser()
 	executorArgsParams, ok := m.executorArgsFor(sender.From)
 	if !ok {
 		return &wasp.Response{Error: fmt.Sprintf("no executor args for pool sender %s", sender.From), Failed: true}
