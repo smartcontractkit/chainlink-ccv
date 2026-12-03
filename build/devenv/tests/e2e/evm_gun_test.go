@@ -286,6 +286,126 @@ func TestEVMTXGun_ReceiptPanicLeavesPending(t *testing.T) {
 	require.Len(t, g.sentMsgCh, 0, "panic must not publish; the close sweep reports it")
 }
 
+func TestEVMTXGun_DeliverSettledFlushesTrueRecord(t *testing.T) {
+	// Regression: shutdown must not convert a settled record into a synthetic failure.
+	old := sweepFlushBudget
+	sweepFlushBudget = 2 * time.Second
+	defer func() { sweepFlushBudget = old }()
+
+	g := newTestEVMTXGun(true, 1)
+	close(g.shutdownCh) // shutdown races the delivery with a full buffer
+	g.pending.Store(common.Hash{1}, pendingTx{txHash: common.Hash{1}})
+	g.sentMsgCh <- load.SentMessage{SeqNo: 1} // fill the buffer; publish would drop on closed shutdownCh
+
+	records := make(chan load.SentMessage, 2)
+	go func() {
+		for msg := range g.SentMessages() {
+			records <- msg
+		}
+	}()
+
+	g.deliverPending(pendingTx{txHash: common.Hash{1}}, load.SentMessage{
+		SeqNo: 9, MessageID: [32]byte{1}, SentTime: time.Now(),
+		ChainPair: load.SrcDest{Src: 1, Dest: 2},
+	})
+	close(g.sentMsgCh)
+
+	first := <-records
+	require.Equal(t, uint64(1), first.SeqNo) // prefilled record first
+	second := <-records
+	require.Equal(t, uint64(9), second.SeqNo)
+	require.False(t, second.Failed, "the settled record must keep its true outcome")
+	_, swept := g.pending.Load(common.Hash{1})
+	require.False(t, swept, "settled record must not stay pending for the sweep")
+}
+
+func TestEVMTXGun_DeliverSettledDropsAfterBudget(t *testing.T) {
+	// Regression: no consumer within the budget: drop the record, never re-report it as failed.
+	old := sweepFlushBudget
+	sweepFlushBudget = 50 * time.Millisecond
+	defer func() { sweepFlushBudget = old }()
+
+	g := newTestEVMTXGun(true, 1)
+	close(g.shutdownCh)
+	g.pending.Store(common.Hash{1}, pendingTx{txHash: common.Hash{1}})
+	g.sentMsgCh <- load.SentMessage{SeqNo: 1} // full buffer, no consumer
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		g.deliverPending(pendingTx{txHash: common.Hash{1}}, load.SentMessage{SeqNo: 9})
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("deliverPending ignored the flush budget")
+	}
+
+	require.Len(t, g.sentMsgCh, 1) // only the prefilled message
+	_, swept := g.pending.Load(common.Hash{1})
+	require.False(t, swept, "dropped settled record must not stay pending")
+}
+
+func TestEVMTXGun_CloseWaitsForInflightSend(t *testing.T) {
+	// Regression: an in-flight CcipSend that lands after close must be counted by the sweep.
+	old := sendDrainBudget
+	sendDrainBudget = 5 * time.Second
+	defer func() { sendDrainBudget = old }()
+
+	g := newTestEVMTXGun(true, 1)
+	require.True(t, g.beginSend()) // RPC in flight
+
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		g.CloseSentChannel()
+	}()
+	select {
+	case <-closed:
+		t.Fatal("close did not wait for the in-flight send")
+	case <-time.After(100 * time.Millisecond):
+	}
+
+	// The slow RPC returns after close: its hash must land before the sweep.
+	g.sendPending(pendingTx{txHash: common.Hash{1}, srcSelector: 1, destSelector: 2, from: common.Address{3}})
+	g.sendWg.Done()
+
+	select {
+	case <-closed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("close never finished after the in-flight send completed")
+	}
+
+	require.Len(t, g.sentMsgCh, 1) // the sweep counted the late tx as a failed send
+	msg := <-g.SentMessages()
+	require.True(t, msg.Failed)
+	require.Equal(t, [32]byte{1}, msg.MessageID)
+	_, busy := g.pending.Load(common.Hash{1})
+	require.True(t, busy, "swept entry stays for ReleaseWETH")
+}
+
+func TestEVMTXGun_CloseSendBudgetBoundsTeardown(t *testing.T) {
+	// Regression: a stuck CcipSend must not hang teardown past the budget.
+	old := sendDrainBudget
+	sendDrainBudget = 50 * time.Millisecond
+	defer func() { sendDrainBudget = old }()
+
+	g := newTestEVMTXGun(true, load.SentMessageChannelBufferSize)
+	require.True(t, g.beginSend()) // stuck RPC: never returns
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		g.CloseSentChannel()
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("close hung on a stuck in-flight send")
+	}
+	require.Len(t, g.sentMsgCh, 0) // nothing to sweep
+}
+
 func TestEVMTXGun_SendAfterClose(t *testing.T) {
 	for _, faf := range []bool{false, true} {
 		g := newTestEVMTXGun(faf, load.SentMessageChannelBufferSize)

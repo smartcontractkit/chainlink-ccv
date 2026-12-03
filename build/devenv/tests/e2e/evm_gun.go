@@ -108,6 +108,7 @@ type EVMTXGun struct {
 	// signerKeys holds LOAD_TEST_EVM_SIGNER_KEYS; nil disables the pool.
 	signerKeys []*ecdsa.PrivateKey
 	pending    sync.Map // map[common.Hash]pendingTx
+	sendWg     sync.WaitGroup
 }
 
 // receiptDrainBudget bounds the FAF receipt wait at close so a stuck fetch can't stall teardown.
@@ -116,6 +117,9 @@ var receiptDrainBudget = 30 * time.Second
 // sweepFlushBudget bounds the close sweep's wait on a full sentMsgCh: a live-but-slow
 // consumer still gets the failures, a stuck one cannot stall teardown.
 var sweepFlushBudget = 5 * time.Second
+
+// sendDrainBudget bounds the close wait for in-flight CcipSend RPCs to store their hash.
+var sendDrainBudget = 10 * time.Second
 
 // fafPollTimeout is load.FAFPollTimeout as a var so tests can shorten it.
 var fafPollTimeout = load.FAFPollTimeout
@@ -131,6 +135,17 @@ func (m *EVMTXGun) CloseSentChannel() {
 		m.closeMu.Lock()
 		m.closed = true
 		m.closeMu.Unlock()
+		// Bounded wait: in-flight CcipSend RPCs store their hash before the sweep counts it.
+		sendDone := make(chan struct{})
+		go func() {
+			defer close(sendDone)
+			m.sendWg.Wait()
+		}()
+		select {
+		case <-sendDone:
+		case <-time.After(sendDrainBudget):
+			gunLog.Warn().Msg("in-flight sends unfinished at close: their records may miss run totals")
+		}
 		if m.fireAndForget {
 			close(m.pendingCh)
 			done := make(chan struct{})
@@ -174,6 +189,17 @@ func (m *EVMTXGun) sweepPendingLocked() {
 		gunLog.Warn().Int("dropped", dropped).
 			Msg("SentMsgCh full with no consumer: unsettled txs dropped from run totals")
 	}
+}
+
+// beginSend registers an in-flight CcipSend before the RPC so close can wait for its hash.
+func (m *EVMTXGun) beginSend() bool {
+	m.closeMu.RLock()
+	defer m.closeMu.RUnlock()
+	if m.closed {
+		return false
+	}
+	m.sendWg.Add(1)
+	return true
 }
 
 // sendPending stores the submission under closeMu before queuing, so the close sweep never misses it.
@@ -588,6 +614,10 @@ func (m *EVMTXGun) Call(_ *wasp.Generator) *wasp.Response {
 	}
 
 	if m.fireAndForget {
+		if !m.beginSend() {
+			return &wasp.Response{Error: "gun closed before send", Failed: true}
+		}
+		defer m.sendWg.Done()
 		evmMsg, ok := srcMessage.(routerwrapper.ClientEVM2AnyMessage)
 		if !ok {
 			return &wasp.Response{Error: "message is not ClientEVM2AnyMessage", Failed: true}
@@ -892,13 +922,16 @@ func (g *EVMTXGun) processReceipt(p pendingTx) {
 	}
 }
 
-// deliverPending holds closeMu (read) across publish and delete so the close sweep
-// can't double-count; abandon is checked first so late drops are deterministic.
+// deliverPending holds closeMu (read) across publish and delete so the close sweep can't double-count.
 func (g *EVMTXGun) deliverPending(p pendingTx, msg load.SentMessage) {
 	g.closeMu.RLock()
 	defer g.closeMu.RUnlock()
 	select {
 	case <-g.abandonCh:
+		// Abandoned: sentMsgCh may be closed and the sweep already reported this entry.
+		g.pending.Delete(p.txHash)
+		gunLog.Warn().Str("txHash", p.txHash.Hex()).
+			Msg("settled after abandon: true record dropped, entry already swept as failed")
 		return
 	default:
 	}
@@ -906,13 +939,17 @@ func (g *EVMTXGun) deliverPending(p pendingTx, msg load.SentMessage) {
 	case g.sentMsgCh <- msg:
 		g.pending.Delete(p.txHash)
 		return
-	default:
-	}
-	select {
-	case g.sentMsgCh <- msg:
-		g.pending.Delete(p.txHash)
 	case <-g.shutdownCh:
 	}
+	// Full buffer at shutdown: the RLock above keeps sentMsgCh open, so flush like the sweep.
+	// Note: Stuck consumer loses the record from run totals; could consider use independent counters.
+	select {
+	case g.sentMsgCh <- msg:
+	case <-time.After(sweepFlushBudget):
+		gunLog.Warn().Str("txHash", p.txHash.Hex()).
+			Msg("settled record dropped: no consumer within flush budget")
+	}
+	g.pending.Delete(p.txHash)
 }
 
 // failPending marks a submission as failed; the tx hash stands in for the message ID.
