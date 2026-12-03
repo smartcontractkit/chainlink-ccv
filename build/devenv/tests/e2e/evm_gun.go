@@ -121,9 +121,6 @@ var sweepFlushBudget = 5 * time.Second
 // sendDrainBudget bounds the close wait for in-flight CcipSend RPCs to store their hash.
 var sendDrainBudget = 10 * time.Second
 
-// fafPollTimeout is load.FAFPollTimeout as a var so tests can shorten it.
-var fafPollTimeout = load.FAFPollTimeout
-
 var gunLog = ccv.Plog.With().Str("component", "evm-gun").Logger()
 
 // CloseSentChannel closes the sent messages channel to signal no more messages will be sent.
@@ -156,11 +153,13 @@ func (m *EVMTXGun) CloseSentChannel() {
 			select {
 			case <-done:
 			case <-time.After(receiptDrainBudget):
-				close(m.abandonCh) // stuck fetches: workers stop, late receipts drop
+				// stuck fetches: workers stop at the abandon close below
 			}
 		}
 		m.closeMu.Lock()
 		defer m.closeMu.Unlock()
+		// Under the sweep's write lock: a worker seeing this knows the sweep already ran.
+		close(m.abandonCh)
 		m.sweepPendingLocked()
 		close(m.sentMsgCh)
 	})
@@ -857,14 +856,14 @@ func (g *EVMTXGun) receiptWorker() {
 						gunLog.Error().Any("panic", r).Str("txHash", p.txHash.Hex()).Msg("receipt worker panicked")
 					}
 				}()
-				g.processReceipt(p)
+				g.processReceipt(p, load.FAFPollTimeout)
 			}()
 		}
 	}
 }
 
-func (g *EVMTXGun) processReceipt(p pendingTx) {
-	ctx, cancel := context.WithTimeout(context.Background(), fafPollTimeout)
+func (g *EVMTXGun) processReceipt(p pendingTx, pollTimeout time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), pollTimeout)
 	defer cancel()
 
 	backend := g.evmBackend[p.srcSelector]

@@ -140,6 +140,42 @@ func TestEVMTXGun_DrainBudgetExpires(t *testing.T) {
 	require.Len(t, g.sentMsgCh, 0)
 }
 
+func TestEVMTXGun_LateWorkerDoesNotDeleteUnsweptEntry(t *testing.T) {
+	// Regression: abandon close before the sweep let a worker delete an unswept entry.
+	old := receiptDrainBudget
+	receiptDrainBudget = 50 * time.Millisecond
+	defer func() { receiptDrainBudget = old }()
+
+	g := newTestEVMTXGun(true, load.SentMessageChannelBufferSize)
+	g.sendPending(pendingTx{txHash: [32]byte{1}, srcSelector: 1, destSelector: 2, from: common.Address{3}})
+
+	late := make(chan struct{})
+	g.fafWg.Go(func() {
+		<-g.abandonCh // stuck fetch: wakes when abandon closes
+		g.deliverPending(pendingTx{txHash: [32]byte{1}}, load.SentMessage{SeqNo: 1})
+		close(late)
+	})
+
+	finished := make(chan struct{})
+	go func() {
+		defer close(finished)
+		g.CloseSentChannel()
+	}()
+	select {
+	case <-finished:
+	case <-time.After(10 * time.Second):
+		t.Fatal("CloseSentChannel hung on a late settling worker")
+	}
+	<-late
+
+	// Exactly one record: the sweep's failed marker.
+	msg, ok := <-g.SentMessages()
+	require.True(t, ok)
+	require.True(t, msg.Failed)
+	_, ok = <-g.SentMessages()
+	require.False(t, ok)
+}
+
 func TestEVMTXGun_AbandonedPendingSweptAsFailed(t *testing.T) {
 	// Regression: receipts dropped by the abandon path must still count as sent-failed.
 	old := receiptDrainBudget
@@ -247,16 +283,12 @@ func (stubBackend) TransactionReceipt(ctx context.Context, _ common.Hash) (*type
 
 func TestEVMTXGun_ReceiptTimeoutLeavesPending(t *testing.T) {
 	// Regression: a receipt timeout is not settlement; the tx must stay pending for the sweep and ReleaseWETH.
-	old := fafPollTimeout
-	fafPollTimeout = 50 * time.Millisecond
-	defer func() { fafPollTimeout = old }()
-
 	g := newTestEVMTXGun(true, load.SentMessageChannelBufferSize)
 	g.evmBackend = map[uint64]evmChainBackend{1: stubBackend{}}
 	p := pendingTx{txHash: common.Hash{1}, srcSelector: 1, destSelector: 2, from: common.Address{3}}
 	g.pending.Store(p.txHash, p)
 
-	g.processReceipt(p)
+	g.processReceipt(p, 50*time.Millisecond)
 
 	_, still := g.pending.Load(p.txHash)
 	require.True(t, still, "timed-out tx must stay pending")
