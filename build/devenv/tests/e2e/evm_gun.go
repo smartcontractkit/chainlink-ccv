@@ -2,7 +2,6 @@ package e2e
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -53,15 +52,15 @@ var _ load.LoadGun = (*EVMTXGun)(nil)
 
 // gunConfig is the wiring frozen by the constructors; Call goroutines read it concurrently and never write it.
 type gunConfig struct {
-	testConfig         *load.TestProfileConfig
-	e                  *deployment.Environment
-	impl               map[uint64]cciptestinterfaces.CCIP17
-	srcSelectors       []uint64
-	destSelectors      []uint64
-	messageProfiles    []load.MessageProfileConfig
-	userSelector       map[uint64]func() *bind.TransactOpts
-	executorArgsParams any // optional, passed to BuildV3ExtraArgs
-	// executorArgsForSenders overrides executorArgsParams per wallet; every pool wallet needs an entry.
+	testConfig      *load.TestProfileConfig
+	e               *deployment.Environment
+	impl            map[uint64]cciptestinterfaces.CCIP17
+	srcSelectors    []uint64
+	destSelectors   []uint64
+	messageProfiles []load.MessageProfileConfig
+	userSelector    map[uint64]func() *bind.TransactOpts
+	// executorArgsForSenders holds the per-wallet executor args passed to BuildV3ExtraArgs.
+	// When set, every pool wallet needs an entry.
 	executorArgsForSenders map[common.Address]any
 	tokenReceiverParams    any // optional, passed to BuildV3ExtraArgs
 	tokenArgsParams        any // optional, passed to BuildV3ExtraArgs
@@ -86,11 +85,9 @@ type gunConfig struct {
 //     workers then poll each pending tx, and on landing publish the CCIP
 //     message ID with the block timestamp, so the run summary stays complete.
 //
-// Multiple senders: set LOAD_TEST_EVM_SIGNER_KEYS (comma-separated hex private
-// keys) to spread sends across a wallet pool instead of the single deployer.
-// Call PrepareSignerPools before sending; it wraps and approves WETH for fees.
-// ReleaseWETH unwraps the surplus at teardown.
-
+// Multiple senders: the devenv's configured users (deployer + PRIVATE_KEY_1..N) round-robin
+// as the sender pool. Call PrepareSignerPools before sending; it fund-checks and wraps +
+// approves WETH for fees. ReleaseWETH unwraps the surplus at teardown.
 type EVMTXGun struct {
 	gunConfig
 	sentMsgCh chan load.SentMessage // Channel for real-time message notifications
@@ -104,11 +101,9 @@ type EVMTXGun struct {
 	gasLimit    sync.Map      // map[GasKey]uint64
 	pendingCh   chan pendingTx
 	fafWg       sync.WaitGroup
-	signerPools map[uint64]*evmSignerPool // nil for single-deployer runs
-	// signerKeys holds LOAD_TEST_EVM_SIGNER_KEYS; nil disables the pool.
-	signerKeys []*ecdsa.PrivateKey
-	pending    sync.Map // map[common.Hash]pendingTx
-	sendWg     sync.WaitGroup
+	signerPools map[uint64]*evmSignerPool // per source chain; filled by PrepareSignerPools
+	pending     sync.Map                  // map[common.Hash]pendingTx
+	sendWg      sync.WaitGroup
 }
 
 // receiptDrainBudget bounds the FAF receipt wait at close so a stuck fetch can't stall teardown.
@@ -120,6 +115,9 @@ var sweepFlushBudget = 5 * time.Second
 
 // sendDrainBudget bounds the close wait for in-flight CcipSend RPCs to store their hash.
 var sendDrainBudget = 10 * time.Second
+
+// sendBudget bounds one Call so a stuck RPC fails the iteration instead of hanging the worker.
+var sendBudget = 2 * time.Minute
 
 var gunLog = ccv.Plog.With().Str("component", "evm-gun").Logger()
 
@@ -262,16 +260,7 @@ func NewEVMTransactionGun(_ *ccv.Cfg, e *deployment.Environment, _ []uint64, imp
 // EVMTXGunOption configures an EVMTXGun at construction time.
 type EVMTXGunOption func(*EVMTXGun)
 
-// WithExecutorArgsParams sets the executorArgsParams passed to BuildV3ExtraArgs.
-// Params are forwarded to the destination chain's MessageV3Destination.GetExecutorArgs implementation (applied for all destinations used by this gun).
-func WithExecutorArgsParams(params any) EVMTXGunOption {
-	return func(g *EVMTXGun) {
-		g.executorArgsParams = params
-	}
-}
-
-// SetExecutorArgsForSenders overrides WithExecutorArgsParams per wallet. Call before
-// sending; every pool wallet needs an entry.
+// SetExecutorArgsForSenders sets the per-wallet executor args passed to BuildV3ExtraArgs; every pool wallet needs an entry.
 func (m *EVMTXGun) SetExecutorArgsForSenders(args map[common.Address]any) {
 	m.executorArgsForSenders = args
 }
@@ -390,12 +379,6 @@ func (g *EVMTXGun) initFireAndForget(e *deployment.Environment, srcSelectors []u
 		g.evmBackend[selector] = srcChain.Client
 	}
 
-	signerKeys, err := loadTestSignerKeys()
-	if err != nil {
-		return err
-	}
-	g.signerKeys = signerKeys // pool I/O is deferred to PrepareSignerPools; constructors do no RPC
-
 	for range load.FAFReceiptWorkers {
 		g.fafWg.Add(1)
 		go g.receiptWorker()
@@ -403,33 +386,30 @@ func (g *EVMTXGun) initFireAndForget(e *deployment.Environment, srcSelectors []u
 	return nil
 }
 
-// PrepareSignerPools funds and approves the LOAD_TEST_EVM_SIGNER_KEYS wallets per source chain.
-// Call with a cancellable ctx before sending; a per-source failure degrades to the deployer sender.
-// An error is returned only when no pool initializes.
+// PrepareSignerPools readies every sender per source chain: fund-check, WETH wrap, router
+// approval. Wallets are the chain's configured users (deployer + PRIVATE_KEY_1..N); a pool
+// of one (deployer only) is valid. Call with a ctx before sending; any failure is an error.
 func (g *EVMTXGun) PrepareSignerPools(ctx context.Context) error {
-	if len(g.signerKeys) == 0 {
-		return nil
-	}
 	g.signerPools = make(map[uint64]*evmSignerPool, len(g.srcSelectors))
 	var errs []error
 	for _, selector := range g.srcSelectors {
-		pool, err := g.initSignerPool(ctx, selector)
+		chain, ok := g.e.BlockChains.EVMChains()[selector]
+		if !ok {
+			errs = append(errs, fmt.Errorf("EVM chain %d not found in CLDF environment", selector))
+			continue
+		}
+		pool, err := g.initSignerPool(ctx, selector, chain.Users)
 		if err != nil {
-			poolLog.Warn().Uint64("chainSelector", selector).Err(err).
-				Msg("Signer pool init failed; source degrades to deployer sender")
 			errs = append(errs, fmt.Errorf("init signer pool for %d: %w", selector, err))
 			continue
 		}
 		g.signerPools[selector] = pool
 	}
-	if len(g.signerPools) == 0 {
-		return errors.Join(errs...)
-	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // initSignerPool verifies funding and wraps + approves WETH for one source chain.
-func (g *EVMTXGun) initSignerPool(ctx context.Context, selector uint64) (*evmSignerPool, error) {
+func (g *EVMTXGun) initSignerPool(ctx context.Context, selector uint64, users []*bind.TransactOpts) (*evmSignerPool, error) {
 	srcChain, ok := g.e.BlockChains.EVMChains()[selector]
 	if !ok {
 		return nil, fmt.Errorf("EVM chain %d not found in CLDF environment", selector)
@@ -443,7 +423,7 @@ func (g *EVMTXGun) initSignerPool(ctx context.Context, selector uint64) (*evmSig
 	if err != nil {
 		return nil, fmt.Errorf("resolve WETH for signer pool %d: %w", selector, err)
 	}
-	return initEVMSignerPool(ctx, srcChain, common.HexToAddress(wethRef.Address), g.routerAddr[selector], g.signerKeys)
+	return initEVMSignerPool(ctx, srcChain, common.HexToAddress(wethRef.Address), g.routerAddr[selector], users)
 }
 
 // SignerPoolAddresses returns all pool wallet addresses, or nil when the pool is disabled.
@@ -477,14 +457,13 @@ func (m *EVMTXGun) ReleaseWETH(ctx context.Context) error {
 	return nil
 }
 
-// executorArgsFor returns the per-sender override or the fixed params; ok=false
-// when overrides exist but this sender is unmapped.
+// executorArgsFor returns the per-wallet args; ok=false when args are set but this sender is unmapped.
 func (m *EVMTXGun) executorArgsFor(sender common.Address) (any, bool) {
-	if len(m.executorArgsForSenders) > 0 {
-		params, ok := m.executorArgsForSenders[sender]
-		return params, ok
+	if len(m.executorArgsForSenders) == 0 {
+		return nil, true // destination needs no executor args
 	}
-	return m.executorArgsParams, true
+	args, ok := m.executorArgsForSenders[sender]
+	return args, ok
 }
 
 func (m *EVMTXGun) initNonce(key NonceKey, userAddress common.Address) error {
@@ -512,7 +491,7 @@ func (m *EVMTXGun) initNonce(key NonceKey, userAddress common.Address) error {
 }
 
 // gasLimitFor caches one ccipSend estimate per (chain, dest, payload size) so abigen skips its per-send eth_estimateGas RPC.
-func (m *EVMTXGun) gasLimitFor(srcSelector, destSelector uint64, evmMsg routerwrapper.ClientEVM2AnyMessage, from common.Address) (uint64, error) {
+func (m *EVMTXGun) gasLimitFor(ctx context.Context, srcSelector, destSelector uint64, evmMsg routerwrapper.ClientEVM2AnyMessage, from common.Address) (uint64, error) {
 	key := GasKey{Selector: srcSelector, DestSelector: destSelector, DataLen: len(evmMsg.Data)}
 	if v, ok := m.gasLimit.Load(key); ok {
 		return v.(uint64), nil
@@ -526,7 +505,7 @@ func (m *EVMTXGun) gasLimitFor(srcSelector, destSelector uint64, evmMsg routerwr
 		return 0, fmt.Errorf("pack ccipSend: %w", err)
 	}
 	routerAddr := m.routerAddr[srcSelector]
-	est, err := m.evmBackend[srcSelector].EstimateGas(context.Background(), ethereum.CallMsg{
+	est, err := m.evmBackend[srcSelector].EstimateGas(ctx, ethereum.CallMsg{
 		From: from,
 		To:   &routerAddr,
 		Data: calldata,
@@ -541,10 +520,11 @@ func (m *EVMTXGun) gasLimitFor(srcSelector, destSelector uint64, evmMsg routerwr
 
 // Call implements example gun call, assertions on response bodies should be done here.
 func (m *EVMTXGun) Call(_ *wasp.Generator) *wasp.Response {
-	if m.signerKeys != nil && len(m.signerPools) == 0 {
+	if len(m.signerPools) == 0 {
 		return &wasp.Response{Error: "no signer pool prepared; call PrepareSignerPools before sending", Failed: true}
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithTimeout(context.Background(), sendBudget)
+	defer cancel()
 	sentTime := time.Now()
 	srcSelector, err := m.SelectSourceSelector()
 	if err != nil {
@@ -573,20 +553,6 @@ func (m *EVMTXGun) Call(_ *wasp.Generator) *wasp.Response {
 	if !ok {
 		return &wasp.Response{Error: fmt.Sprintf("no executor args for pool sender %s", sender.From), Failed: true}
 	}
-	nonceKey := NonceKey{Selector: srcSelector, Address: sender.From.String()}
-
-	if err := m.initNonce(nonceKey, sender.From); err != nil {
-		return &wasp.Response{Error: err.Error(), Failed: true}
-	}
-
-	nonceVal, ok := m.nonce.Load(nonceKey)
-	if !ok {
-		return &wasp.Response{Error: fmt.Sprintf("nonce not initialized for key %+v", nonceKey), Failed: true}
-	}
-	noncePtr := nonceVal.(*uint64)
-	// Atomically claim the next nonce. AddUint64 returns the new value, so
-	// subtracting 1 gives us the nonce we own exclusively for this send.
-	currentNonce := atomic.AddUint64(noncePtr, 1) - 1
 
 	b := ccldf.NewDefaultCLDFBundle(m.e)
 	m.e.OperationsBundle = b
@@ -613,33 +579,12 @@ func (m *EVMTXGun) Call(_ *wasp.Generator) *wasp.Response {
 	}
 
 	if m.fireAndForget {
-		if !m.beginSend() {
-			return &wasp.Response{Error: "gun closed before send", Failed: true}
-		}
-		defer m.sendWg.Done()
-		evmMsg, ok := srcMessage.(routerwrapper.ClientEVM2AnyMessage)
-		if !ok {
-			return &wasp.Response{Error: "message is not ClientEVM2AnyMessage", Failed: true}
-		}
-		gasLimit, err := m.gasLimitFor(srcSelector, destSelector, evmMsg, sender.From)
-		if err != nil {
-			return &wasp.Response{Error: fmt.Errorf("gas limit: %w", err).Error(), Failed: true}
-		}
-		txOpts := *sender
-		txOpts.Value = big.NewInt(0)
-		txOpts.Nonce = new(big.Int).SetUint64(currentNonce)
-		txOpts.GasLimit = gasLimit
-		tx, err := m.router[srcSelector].CcipSend(&txOpts, destSelector, evmMsg)
-		if err != nil {
-			return &wasp.Response{Error: fmt.Errorf("ccip send: %w", err).Error(), Failed: true}
-		}
-		m.sendPending(pendingTx{
-			txHash:       tx.Hash(),
-			srcSelector:  srcSelector,
-			destSelector: destSelector,
-			from:         sender.From,
-		})
-		return &wasp.Response{Data: tx.Hash().Hex()}
+		return m.sendFAF(ctx, srcSelector, destSelector, srcMessage, sender)
+	}
+
+	currentNonce, err := m.claimNonce(srcSelector, sender.From)
+	if err != nil {
+		return &wasp.Response{Error: err.Error(), Failed: true}
 	}
 
 	// WETH fees need msgValue=0; DisableTokenAmountValidation sets msgValue=fee and reverts.
@@ -654,6 +599,57 @@ func (m *EVMTXGun) Call(_ *wasp.Generator) *wasp.Response {
 	m.publish(load.SentMessage{SeqNo: uint64(sentEvent.Message.SequenceNumber), MessageID: sentEvent.MessageID, SentTime: sentTime, ChainPair: load.SrcDest{Src: srcSelector, Dest: destSelector}})
 
 	return &wasp.Response{Data: "ok"}
+}
+
+// claimNonce claims the next nonce for (chain, sender). Call it only after
+// every pre-submit failure point: an unsent nonce gaps the wallet.
+func (m *EVMTXGun) claimNonce(srcSelector uint64, from common.Address) (uint64, error) {
+	key := NonceKey{Selector: srcSelector, Address: from.String()}
+	if err := m.initNonce(key, from); err != nil {
+		return 0, err
+	}
+	v, ok := m.nonce.Load(key)
+	if !ok {
+		return 0, fmt.Errorf("nonce not initialized for key %+v", key)
+	}
+	// Atomically claim the next nonce; the subtract-1 result is exclusively ours.
+	return atomic.AddUint64(v.(*uint64), 1) - 1, nil
+}
+
+// sendFAF submits the tx and records it for receipt polling; it does not wait.
+func (m *EVMTXGun) sendFAF(ctx context.Context, srcSelector, destSelector uint64, srcMessage any, sender *bind.TransactOpts) *wasp.Response {
+	evmMsg, ok := srcMessage.(routerwrapper.ClientEVM2AnyMessage)
+	if !ok {
+		return &wasp.Response{Error: "message is not ClientEVM2AnyMessage", Failed: true}
+	}
+	gasLimit, err := m.gasLimitFor(ctx, srcSelector, destSelector, evmMsg, sender.From)
+	if err != nil {
+		return &wasp.Response{Error: fmt.Errorf("gas limit: %w", err).Error(), Failed: true}
+	}
+	currentNonce, err := m.claimNonce(srcSelector, sender.From)
+	if err != nil {
+		return &wasp.Response{Error: err.Error(), Failed: true}
+	}
+	if !m.beginSend() {
+		return &wasp.Response{Error: "gun closed before send", Failed: true}
+	}
+	defer m.sendWg.Done()
+	txOpts := *sender
+	txOpts.Context = ctx // abigen does not inherit ctx; bound the submit RPC too
+	txOpts.Value = big.NewInt(0)
+	txOpts.Nonce = new(big.Int).SetUint64(currentNonce)
+	txOpts.GasLimit = gasLimit
+	tx, err := m.router[srcSelector].CcipSend(&txOpts, destSelector, evmMsg)
+	if err != nil {
+		return &wasp.Response{Error: fmt.Errorf("ccip send: %w", err).Error(), Failed: true}
+	}
+	m.sendPending(pendingTx{
+		txHash:       tx.Hash(),
+		srcSelector:  srcSelector,
+		destSelector: destSelector,
+		from:         sender.From,
+	})
+	return &wasp.Response{Data: tx.Hash().Hex()}
 }
 
 // SelectSourceSelectorByRatio selects an element from m.srcSelectors according to the source ratio in the chain_profiles.

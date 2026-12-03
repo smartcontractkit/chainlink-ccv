@@ -2,66 +2,27 @@ package e2e
 
 import (
 	"context"
-	"crypto/ecdsa"
 	"fmt"
 	"math/big"
-	"os"
-	"strings"
 	"sync/atomic"
 
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
-	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/params"
 
 	cldfevm "github.com/smartcontractkit/chainlink-deployments-framework/chain/evm"
 	"github.com/smartcontractkit/chainlink-evm/gethwrappers/shared/generated/initial/weth9"
 
-	chain_selectors "github.com/smartcontractkit/chain-selectors"
-
 	ccv "github.com/smartcontractkit/chainlink-ccv/build/devenv"
 )
 
 const (
-	// signerKeysEnvVar holds comma-separated hex private keys, one per load wallet.
-	signerKeysEnvVar = "LOAD_TEST_EVM_SIGNER_KEYS"
 	// minWalletETH is the per-wallet native floor: gas plus the WETH fee deposit.
 	minWalletETH = 2
 )
 
 var poolLog = ccv.Plog.With().Str("component", "evm-signer-pool").Logger()
-
-// loadTestSignerKeys parses comma-separated hex private keys from
-// LOAD_TEST_EVM_SIGNER_KEYS, one per load wallet. Unset or empty returns nil
-// (single-deployer behavior).
-func loadTestSignerKeys() ([]*ecdsa.PrivateKey, error) {
-	v := os.Getenv(signerKeysEnvVar)
-	if v == "" {
-		return nil, nil
-	}
-	var (
-		keys []*ecdsa.PrivateKey
-		seen = map[common.Address]struct{}{}
-	)
-	for i, part := range strings.Split(v, ",") {
-		part = strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(part), "0x"))
-		if part == "" {
-			continue
-		}
-		key, err := crypto.HexToECDSA(part)
-		if err != nil {
-			return nil, fmt.Errorf("parse %s entry %d: %w", signerKeysEnvVar, i, err)
-		}
-		addr := crypto.PubkeyToAddress(key.PublicKey)
-		if _, dup := seen[addr]; dup {
-			return nil, fmt.Errorf("%s entry %d duplicates address %s", signerKeysEnvVar, i, addr)
-		}
-		seen[addr] = struct{}{}
-		keys = append(keys, key)
-	}
-	return keys, nil
-}
 
 // wethOps is the WETH surface the pool needs.
 type wethOps interface {
@@ -80,13 +41,9 @@ type evmSignerPool struct {
 }
 
 // initEVMSignerPool verifies each wallet is funded and wraps + approves WETH for fees.
-// Wallets are provisioned input (keys from the env): the test never moves ETH between accounts.
-func initEVMSignerPool(ctx context.Context, chain cldfevm.Chain, wethAddr, routerAddr common.Address, keys []*ecdsa.PrivateKey) (*evmSignerPool, error) {
-	chainIDNum, err := chain_selectors.ChainIdFromSelector(chain.Selector)
-	if err != nil {
-		return nil, fmt.Errorf("resolve chain id for selector %d: %w", chain.Selector, err)
-	}
-	pool, err := newEVMSignerPool(keys, new(big.Int).SetUint64(chainIDNum))
+// Wallets are provisioned input (the chain's configured users): the test never moves ETH between accounts.
+func initEVMSignerPool(ctx context.Context, chain cldfevm.Chain, wethAddr, routerAddr common.Address, users []*bind.TransactOpts) (*evmSignerPool, error) {
+	pool, err := newEVMSignerPool(users)
 	if err != nil {
 		return nil, err
 	}
@@ -112,17 +69,10 @@ func initEVMSignerPool(ctx context.Context, chain cldfevm.Chain, wethAddr, route
 	return pool, nil
 }
 
-func newEVMSignerPool(keys []*ecdsa.PrivateKey, chainID *big.Int) (*evmSignerPool, error) {
-	if len(keys) < 2 {
-		return nil, fmt.Errorf("need at least 2 signer keys, got %d", len(keys))
-	}
-	users := make([]*bind.TransactOpts, len(keys))
-	for i, key := range keys {
-		user, err := bind.NewKeyedTransactorWithChainID(key, chainID)
-		if err != nil {
-			return nil, fmt.Errorf("create transactor %d: %w", i, err)
-		}
-		users[i] = user
+// newEVMSignerPool wraps the already-built user transactors; it does no RPC.
+func newEVMSignerPool(users []*bind.TransactOpts) (*evmSignerPool, error) {
+	if len(users) < 1 {
+		return nil, fmt.Errorf("need at least 1 pool wallet, got %d", len(users))
 	}
 	return &evmSignerPool{users: users}, nil
 }
@@ -149,7 +99,7 @@ func verifyWalletETH(ctx context.Context, chain cldfevm.Chain, users []*bind.Tra
 		}
 	}
 	if len(underfunded) > 0 {
-		return fmt.Errorf("wallets below %d ETH; fund them (keys come from %s): %v", minWalletETH, signerKeysEnvVar, underfunded)
+		return fmt.Errorf("wallets below %d ETH; fund them (set PRIVATE_KEY_1..N in the devenv env): %v", minWalletETH, underfunded)
 	}
 	return nil
 }
@@ -177,9 +127,14 @@ func ensureWalletWETH(ctx context.Context, chain cldfevm.Chain, weth wethOps, us
 		}
 	}
 
+	// The allowance covers the whole balance: the router pulls per-send fees against it.
+	allowance := required
+	if wethBal.Cmp(allowance) > 0 {
+		allowance = wethBal
+	}
 	approveOpts := *user
 	approveOpts.Context = ctx
-	tx, err := weth.Approve(&approveOpts, routerAddr, required)
+	tx, err := weth.Approve(&approveOpts, routerAddr, allowance)
 	if err != nil {
 		return fmt.Errorf("approve router for WETH: %w", err)
 	}

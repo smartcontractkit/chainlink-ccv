@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"math/big"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -473,8 +472,7 @@ func TestEVMTXGun_ConcurrentSendAndClose(t *testing.T) {
 }
 
 func TestEVMTXGun_CallFailsFastWithoutPrepareSignerPools(t *testing.T) {
-	// Regression: keys set but pools unprepared must fail fast, not fall back to the deployer.
-	g := &EVMTXGun{signerKeys: make([]*ecdsa.PrivateKey, 2)}
+	g := &EVMTXGun{}
 
 	resp := g.Call(nil)
 	require.True(t, resp.Failed)
@@ -500,7 +498,7 @@ func TestEVMTXGun_ReleaseWETHSkipsUnsettledSenders(t *testing.T) {
 }
 
 func TestEVMSignerPool_RoundRobin(t *testing.T) {
-	pool, err := newEVMSignerPool(testSignerKeys(t, 3), big.NewInt(1))
+	pool, err := newEVMSignerPool(testSignerUsers(t, 3))
 	require.NoError(t, err)
 
 	seen := make(map[common.Address]int, 3)
@@ -519,44 +517,12 @@ func TestEVMSignerPool_RoundRobin(t *testing.T) {
 }
 
 func TestEVMSignerPool_SizeBounds(t *testing.T) {
-	for _, n := range []int{0, 1} {
-		_, err := newEVMSignerPool(testSignerKeys(t, n), big.NewInt(1))
-		require.Error(t, err, "pool size %d must be rejected", n)
+	_, err := newEVMSignerPool(testSignerUsers(t, 0))
+	require.Error(t, err, "empty pool must be rejected")
+	for _, n := range []int{1, 2} {
+		_, err := newEVMSignerPool(testSignerUsers(t, n))
+		require.NoError(t, err, "pool size %d must be accepted", n)
 	}
-	_, err := newEVMSignerPool(testSignerKeys(t, 2), big.NewInt(1))
-	require.NoError(t, err)
-}
-
-func TestLoadTestSignerKeys(t *testing.T) {
-	keyHexes := []string{
-		"0x1111111111111111111111111111111111111111111111111111111111111111",
-		"2222222222222222222222222222222222222222222222222222222222222222",
-	}
-	t.Run("unset returns nil", func(t *testing.T) {
-		t.Setenv(signerKeysEnvVar, "") // force unset: a developer shell may export the var
-		keys, err := loadTestSignerKeys()
-		require.NoError(t, err)
-		require.Nil(t, keys)
-	})
-	t.Run("parses csv with 0x prefix and spaces", func(t *testing.T) {
-		t.Setenv(signerKeysEnvVar, keyHexes[0]+", "+keyHexes[1])
-		keys, err := loadTestSignerKeys()
-		require.NoError(t, err)
-		require.Len(t, keys, 2)
-		want, err := crypto.HexToECDSA(strings.TrimPrefix(keyHexes[0], "0x"))
-		require.NoError(t, err)
-		require.Equal(t, crypto.PubkeyToAddress(want.PublicKey), crypto.PubkeyToAddress(keys[0].PublicKey))
-	})
-	t.Run("rejects duplicates", func(t *testing.T) {
-		t.Setenv(signerKeysEnvVar, keyHexes[0]+","+keyHexes[0])
-		_, err := loadTestSignerKeys()
-		require.ErrorContains(t, err, "duplicates")
-	})
-	t.Run("rejects malformed key", func(t *testing.T) {
-		t.Setenv(signerKeysEnvVar, keyHexes[0]+",zz")
-		_, err := loadTestSignerKeys()
-		require.ErrorContains(t, err, "parse")
-	})
 }
 
 // testSignerKeys builds n throwaway keys for pool construction tests.
@@ -570,19 +536,28 @@ func testSignerKeys(t *testing.T, n int) []*ecdsa.PrivateKey {
 	return keys
 }
 
+// testSignerUsers wraps testSignerKeys into transactors shaped like chain.Users.
+func testSignerUsers(t *testing.T, n int) []*bind.TransactOpts {
+	keys := testSignerKeys(t, n)
+	users := make([]*bind.TransactOpts, n)
+	for i, key := range keys {
+		user, err := bind.NewKeyedTransactorWithChainID(key, big.NewInt(1))
+		require.NoError(t, err)
+		users[i] = user
+	}
+	return users
+}
+
 func TestEVMTXGun_ExecutorArgsFor(t *testing.T) {
 	walletA := common.HexToAddress("0xa")
 	walletB := common.HexToAddress("0xb")
-	fixed := "fixed-params"
-	overrides := map[common.Address]any{walletA: "args-a"}
 
-	gun := &EVMTXGun{gunConfig: gunConfig{executorArgsParams: fixed}}
-
+	gun := &EVMTXGun{}
 	args, ok := gun.executorArgsFor(walletA)
 	require.True(t, ok)
-	require.Equal(t, fixed, args)
+	require.Nil(t, args)
 
-	gun.SetExecutorArgsForSenders(overrides)
+	gun.SetExecutorArgsForSenders(map[common.Address]any{walletA: "args-a"})
 	args, ok = gun.executorArgsFor(walletA)
 	require.True(t, ok)
 	require.Equal(t, "args-a", args)
