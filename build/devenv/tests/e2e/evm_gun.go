@@ -243,7 +243,7 @@ func NewEVMTransactionGun(_ *ccv.Cfg, e *deployment.Environment, _ []uint64, imp
 		}
 		userSelector[chain] = evmImpl.GetRoundRobinUser()
 	}
-	return &EVMTXGun{
+	g := &EVMTXGun{
 		gunConfig: gunConfig{
 			e:             e,
 			impl:          impls,
@@ -254,7 +254,11 @@ func NewEVMTransactionGun(_ *ccv.Cfg, e *deployment.Environment, _ []uint64, imp
 		sentMsgCh:  make(chan load.SentMessage, load.SentMessageChannelBufferSize),
 		shutdownCh: make(chan struct{}),
 		abandonCh:  make(chan struct{}),
-	}, nil
+	}
+	if err := g.initRouterAddrs(e, srcSelectors); err != nil {
+		return nil, err
+	}
+	return g, nil
 }
 
 // EVMTXGunOption configures an EVMTXGun at construction time.
@@ -329,6 +333,9 @@ func NewEVMTransactionGunFromTestConfig(cfg *ccv.Cfg, testProfile *load.TestProf
 		}
 	}
 
+	if err := g.initRouterAddrs(e, srcSelectors); err != nil {
+		return nil, err
+	}
 	if g.fireAndForget {
 		if err := g.initFireAndForget(e, srcSelectors); err != nil {
 			return nil, err
@@ -337,12 +344,24 @@ func NewEVMTransactionGunFromTestConfig(cfg *ccv.Cfg, testProfile *load.TestProf
 	return g, nil
 }
 
+// initRouterAddrs resolves the deployed Router per source chain once, at construction.
+func (g *EVMTXGun) initRouterAddrs(e *deployment.Environment, srcSelectors []uint64) error {
+	g.routerAddr = make(map[uint64]common.Address, len(srcSelectors))
+	for _, selector := range srcSelectors {
+		addr, err := evm.ResolveContractAddr(e.DataStore, selector, datastore.ContractType(routeroperations.ContractType), semver.MustParse(routeroperations.Deploy.Version()))
+		if err != nil {
+			return fmt.Errorf("resolve router for %d: %w", selector, err)
+		}
+		g.routerAddr[selector] = addr
+	}
+	return nil
+}
+
 // initFireAndForget resolves per-source EVM infra (router, onramp filter, backend)
 // needed for direct CcipSend submission and receipt polling, then starts workers.
 func (g *EVMTXGun) initFireAndForget(e *deployment.Environment, srcSelectors []uint64) error {
 	evmChains := e.BlockChains.EVMChains()
 	g.router = make(map[uint64]*routerwrapper.Router, len(srcSelectors))
-	g.routerAddr = make(map[uint64]common.Address, len(srcSelectors))
 	g.onRampFilter = make(map[uint64]*onramp.OnRampFilterer, len(srcSelectors))
 	g.evmBackend = make(map[uint64]evmChainBackend, len(srcSelectors))
 	g.pendingCh = make(chan pendingTx, load.PendingMessageChannelBufferSize)
@@ -355,12 +374,7 @@ func (g *EVMTXGun) initFireAndForget(e *deployment.Environment, srcSelectors []u
 			return fmt.Errorf("EVM chain %d not found in CLDF environment", selector)
 		}
 
-		routerAddr, err := evm.ResolveContractAddr(e.DataStore, selector, datastore.ContractType(routeroperations.ContractType), semver.MustParse(routeroperations.Deploy.Version()))
-		if err != nil {
-			return fmt.Errorf("resolve router for %d: %w", selector, err)
-		}
-		g.routerAddr[selector] = routerAddr
-		r, err := routerwrapper.NewRouter(routerAddr, srcChain.Client)
+		r, err := routerwrapper.NewRouter(g.routerAddr[selector], srcChain.Client)
 		if err != nil {
 			return fmt.Errorf("create router wrapper for %d: %w", selector, err)
 		}
@@ -423,7 +437,11 @@ func (g *EVMTXGun) initSignerPool(ctx context.Context, selector uint64, users []
 	if err != nil {
 		return nil, fmt.Errorf("resolve WETH for signer pool %d: %w", selector, err)
 	}
-	return initEVMSignerPool(ctx, srcChain, common.HexToAddress(wethRef.Address), g.routerAddr[selector], users)
+	routerAddr, ok := g.routerAddr[selector]
+	if !ok {
+		return nil, fmt.Errorf("router not resolved for signer pool %d; construct the gun via NewEVMTransactionGun", selector)
+	}
+	return initEVMSignerPool(ctx, srcChain, common.HexToAddress(wethRef.Address), routerAddr, users)
 }
 
 // SignerPoolAddresses returns all pool wallet addresses, or nil when the pool is disabled.
