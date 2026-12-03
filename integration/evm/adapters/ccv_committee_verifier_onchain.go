@@ -28,6 +28,10 @@ import (
 // ccv/deployment changesets can call it chain-family-agnostically.
 type EVMCCVCommitteeVerifierOnchainAdapter struct{}
 
+// Three configs per write keep 15-signer updates below Tempo's 30M transaction gas cap.
+// Each chunk becomes a separate MCMS operation, not another call in one executeBatch transaction.
+const maxSignatureConfigsPerEVMCall = 3
+
 var _ ccvadapters.CommitteeVerifierOnchainAdapter = (*EVMCCVCommitteeVerifierOnchainAdapter)(nil)
 
 func (a *EVMCCVCommitteeVerifierOnchainAdapter) ScanCommitteeStates(
@@ -134,11 +138,24 @@ func (a *EVMCCVCommitteeVerifierOnchainAdapter) ApplySignatureConfigs(
 		})
 	}
 
-	return writeCommitteeVerifier(env, destChainSelector, qualifier, committee_verifier.ApplySignatureConfigs,
-		committee_verifier.ApplySignatureConfigsArgs{
-			SourceChainSelectorsToRemove: change.RemovedSourceChainSelectors,
-			SignatureConfigs:             sigConfigs,
-		})
+	var batchOps []mcmstypes.BatchOperation
+	for start := 0; start < max(len(sigConfigs), 1); start += maxSignatureConfigsPerEVMCall {
+		end := min(start+maxSignatureConfigsPerEVMCall, len(sigConfigs))
+		removed := change.RemovedSourceChainSelectors
+		if start > 0 {
+			removed = nil
+		}
+		ops, err := writeCommitteeVerifier(env, destChainSelector, qualifier, committee_verifier.ApplySignatureConfigs,
+			committee_verifier.ApplySignatureConfigsArgs{
+				SourceChainSelectorsToRemove: removed,
+				SignatureConfigs:             sigConfigs[start:end],
+			})
+		if err != nil {
+			return nil, fmt.Errorf("signature config chunk %d on chain %d: %w", start/maxSignatureConfigsPerEVMCall+1, destChainSelector, err)
+		}
+		batchOps = append(batchOps, ops...)
+	}
+	return batchOps, nil
 }
 
 func (a *EVMCCVCommitteeVerifierOnchainAdapter) SetAllowedFinalityConfig(

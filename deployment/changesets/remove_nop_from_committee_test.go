@@ -2,10 +2,13 @@ package changesets
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -199,6 +202,53 @@ func TestRemoveNOPFromCommittee_Validation_RequiresOffchainClient(t *testing.T) 
 	})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "offchain client is required")
+}
+
+func TestRemoveNOPFromCommitteeInput_DecodesDestinationScope(t *testing.T) {
+	payload := `{"committeeQualifier":"default","nopAlias":"P2pOrg","newThreshold":0,
+		"sourceChainSelectors":[5009297550715157269],"destChainSelectors":[7281642695469137430],
+		"excludeDestChainSelectors":[2308837218439511688]}`
+	dec := json.NewDecoder(strings.NewReader(payload))
+	dec.DisallowUnknownFields()
+	var input RemoveNOPFromCommitteeInput
+	require.NoError(t, dec.Decode(&input))
+	require.Equal(t, "default", input.CommitteeQualifier)
+	require.Equal(t, "P2pOrg", input.NOPAlias)
+	require.Equal(t, []uint64{5009297550715157269}, input.SourceChainSelectors)
+	require.Equal(t, []uint64{7281642695469137430}, input.DestChainSelectors)
+	require.Equal(t, []uint64{2308837218439511688}, input.ExcludeDestChainSelectors)
+}
+
+func TestRemoveNOPFromCommittee_Validation_DestinationScope(t *testing.T) {
+	selA := chainsel.TEST_90000001.Selector
+	selB := chainsel.TEST_90000002.Selector
+	unknown := chainsel.TEST_90000003.Selector
+	ds := datastore.NewMemoryDataStore()
+	for _, sel := range []uint64{selA, selB} {
+		require.NoError(t, ds.Addresses().Add(datastore.AddressRef{
+			ChainSelector: sel, Type: datastore.ContractType("CommitteeVerifier"), Version: semver.MustParse("2.0.0"), Address: "0x01",
+		}))
+	}
+	env := newTestEnvironmentWithOffchain()
+	env.DataStore = ds.Seal()
+	registerEVMOnchain(&stubOnchainAdapter{})
+	input := RemoveNOPFromCommitteeInput{
+		CommitteeQualifier: testQualifier, SourceChainSelectors: []uint64{selA}, NOPAlias: testNOPAlias,
+	}
+
+	input.DestChainSelectors = []uint64{selA, selB}
+	input.ExcludeDestChainSelectors = []uint64{selB}
+	require.NoError(t, RemoveNOPFromCommittee().VerifyPreconditions(env, input))
+	input.DestChainSelectors = []uint64{unknown}
+	input.ExcludeDestChainSelectors = nil
+	require.ErrorContains(t, RemoveNOPFromCommittee().VerifyPreconditions(env, input), "has no CommitteeVerifier")
+	input.DestChainSelectors = nil
+	input.ExcludeDestChainSelectors = []uint64{unknown}
+	require.ErrorContains(t, RemoveNOPFromCommittee().VerifyPreconditions(env, input), "has no CommitteeVerifier")
+	env.DataStore = nil
+	input.ExcludeDestChainSelectors = nil
+	input.DestChainSelectors = []uint64{selA}
+	require.ErrorContains(t, RemoveNOPFromCommittee().VerifyPreconditions(env, input), "datastore is required")
 }
 
 // ---- RemoveNOPOffchain validation ----
