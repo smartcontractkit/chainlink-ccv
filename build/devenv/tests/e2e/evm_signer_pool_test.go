@@ -10,8 +10,9 @@ import (
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
 
-	cldfevm "github.com/smartcontractkit/chainlink-deployments-framework/chain/evm"
 	"github.com/stretchr/testify/require"
+
+	cldfevm "github.com/smartcontractkit/chainlink-deployments-framework/chain/evm"
 )
 
 type fakeWETH struct {
@@ -108,8 +109,7 @@ func TestReleaseWETHSkipsBusyWallet(t *testing.T) {
 
 func TestEnsureWalletWETHPassesCtxToTxs(t *testing.T) {
 	// Regression: pool transactors ignore the caller's ctx; deposit and approve must carry it.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	f := &fakeWETH{balances: map[common.Address]*big.Int{{1}: big.NewInt(0)}} // below required: deposit path
 	chain := cldfevm.Chain{Confirm: func(*types.Transaction) (uint64, error) { return 1, nil }}
 
@@ -120,8 +120,7 @@ func TestEnsureWalletWETHPassesCtxToTxs(t *testing.T) {
 
 func TestReleaseWETHPassesCtxToWithdraw(t *testing.T) {
 	// Regression: a stalled withdraw RPC must honor the caller's deadline.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	ctx := t.Context()
 	f := &fakeWETH{balances: map[common.Address]*big.Int{{1}: big.NewInt(1e18)}}
 	pool := &evmSignerPool{
 		users:   []*bind.TransactOpts{addr(1)},
