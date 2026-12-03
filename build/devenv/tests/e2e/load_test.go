@@ -611,37 +611,50 @@ func TestStaging(t *testing.T) {
 		// Wait for old txns and nonces to settled before we start the load test
 		time.Sleep(30 * time.Second)
 
-		var wg sync.WaitGroup
+		// Sequential prep: setup txs must not race gun sends on shared nonces.
+		type stagedProfile struct {
+			idx                 int
+			testProfile         load.TestProfileConfig
+			gun                 *EVMTXGun
+			messageRate         int64
+			messageRateDuration time.Duration
+		}
+		var runs []stagedProfile
 		for idx, testProfile := range testConfig.TestProfiles {
 			if !testProfile.Enabled {
 				continue
 			}
+			messageRate, messageRateDuration := load.ParseMessageRate(testProfile.MessageRate)
+			gun, gunErr := NewEVMTransactionGunFromTestConfig(in, &testProfile, testConfig.MessageProfiles, e, chainImpls)
+			require.NoError(t, gunErr)
+			require.NoError(t, gun.PrepareSignerPools(ctx))
+			runs = append(runs, stagedProfile{idx: idx, testProfile: testProfile, gun: gun, messageRate: messageRate, messageRateDuration: messageRateDuration})
+		}
+
+		var wg sync.WaitGroup
+		for _, r := range runs {
 			wg.Add(1)
-			go func(testProfile load.TestProfileConfig, idx int) {
+			go func(r stagedProfile) {
 				defer wg.Done()
-				messageRate, messageRateDuration := load.ParseMessageRate(testProfile.MessageRate)
-				gun, gunErr := NewEVMTransactionGunFromTestConfig(in, &testProfile, testConfig.MessageProfiles, e, chainImpls)
-				require.NoError(t, gunErr)
-				require.NoError(t, gun.PrepareSignerPools(ctx))
 				p := wasp.NewProfile().Add(
 					wasp.NewGenerator(
 						&wasp.Config{
 							LoadType:              wasp.RPS,
-							GenName:               fmt.Sprintf("multi-chain-mesh-load-test-%d", idx),
-							Schedule:              wasp.Plain(messageRate, testProfile.LoadDuration),
-							RateLimitUnitDuration: messageRateDuration,
-							Gun:                   gun,
+							GenName:               fmt.Sprintf("multi-chain-mesh-load-test-%d", r.idx),
+							Schedule:              wasp.Plain(r.messageRate, r.testProfile.LoadDuration),
+							RateLimitUnitDuration: r.messageRateDuration,
+							Gun:                   r.gun,
 							Labels:                map[string]string{"go_test_name": "multi-chain-load"},
 							LokiConfig:            nil,
 						}),
 				)
 
-				_, err = p.Run(true)
-				require.NoError(t, err)
+				_, runErr := p.Run(true)
+				require.NoError(t, runErr)
 
 				p.Wait()
-				gun.CloseSentChannel()
-			}(testProfile, idx)
+				r.gun.CloseSentChannel()
+			}(r)
 
 		}
 		wg.Wait()

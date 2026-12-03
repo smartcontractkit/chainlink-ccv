@@ -54,7 +54,7 @@ func initEVMSignerPool(ctx context.Context, chain cldfevm.Chain, wethAddr, route
 	pool.weth = weth
 	pool.confirm = chain.Confirm
 
-	if err := verifyWalletETH(ctx, chain, pool.users); err != nil {
+	if err := verifyWalletETH(ctx, chain, weth, pool.users); err != nil {
 		return nil, err
 	}
 	for i, user := range pool.users {
@@ -83,23 +83,34 @@ func (p *evmSignerPool) NextUser() *bind.TransactOpts {
 	return p.users[idx%uint32(len(p.users))]
 }
 
-// verifyWalletETH fails fast, listing every wallet below the native floor. The check
-// reads latest state: a wallet funded seconds ago may need a retry once the RPC view settles.
-func verifyWalletETH(ctx context.Context, chain cldfevm.Chain, users []*bind.TransactOpts) error {
-	minBal := new(big.Int).Mul(big.NewInt(minWalletETH), big.NewInt(params.Ether))
+// verifyWalletETH fails fast, listing every wallet below the native floor:
+// minWalletETH minus usable WETH (capped at the requirement). Reads latest state.
+func verifyWalletETH(ctx context.Context, chain cldfevm.Chain, weth *weth9.WETH9, users []*bind.TransactOpts) error {
+	base := new(big.Int).Mul(big.NewInt(minWalletETH), big.NewInt(params.Ether))
+	required := big.NewInt(requiredWETHBalanceForLoad)
 	var underfunded []string
 	for _, user := range users {
 		bal, err := chain.Client.BalanceAt(ctx, user.From, nil)
 		if err != nil {
 			return fmt.Errorf("read balance for %s: %w", user.From, err)
 		}
-		if bal.Cmp(minBal) < 0 {
+		wethBal, err := weth.BalanceOf(&bind.CallOpts{Context: ctx}, user.From)
+		if err != nil {
+			return fmt.Errorf("read WETH balance for %s: %w", user.From, err)
+		}
+		floor := new(big.Int).Set(base)
+		if wethBal.Cmp(required) < 0 {
+			floor.Sub(floor, wethBal) // the wallet still wraps this deficit from native
+		} else {
+			floor.Sub(floor, required)
+		}
+		if bal.Cmp(floor) < 0 {
 			eth, _ := new(big.Float).Quo(new(big.Float).SetInt(bal), big.NewFloat(params.Ether)).Float64()
 			underfunded = append(underfunded, fmt.Sprintf("%s (%.3f ETH)", user.From, eth))
 		}
 	}
 	if len(underfunded) > 0 {
-		return fmt.Errorf("wallets below %d ETH; fund them (set PRIVATE_KEY_1..N in the devenv env): %v", minWalletETH, underfunded)
+		return fmt.Errorf("wallets below %d ETH minus usable WETH; fund them (set PRIVATE_KEY_1..N in the devenv env): %v", minWalletETH, underfunded)
 	}
 	return nil
 }
