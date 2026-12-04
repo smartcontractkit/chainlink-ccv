@@ -76,9 +76,12 @@ func gasControlFunc(t *testing.T, r *rpc.RPCClient, blockPace time.Duration) {
 	}
 }
 
-func createLoadProfile(in *ccv.Cfg, rps int64, testDuration time.Duration, e *deployment.Environment, selectors []uint64, impl map[uint64]cciptestinterfaces.CCIP17, s, d cldfevm.Chain) (*wasp.Profile, *EVMTXGun) {
+func createLoadProfile(ctx context.Context, in *ccv.Cfg, rps int64, testDuration time.Duration, e *deployment.Environment, selectors []uint64, impl map[uint64]cciptestinterfaces.CCIP17, s, d cldfevm.Chain) (*wasp.Profile, *EVMTXGun) {
 	gun, err := NewEVMTransactionGun(in, e, selectors, impl, []uint64{s.Selector}, []uint64{d.Selector})
 	if err != nil {
+		panic(err)
+	}
+	if err := gun.PrepareSignerPools(ctx); err != nil {
 		panic(err)
 	}
 	profile := wasp.NewProfile().
@@ -171,7 +174,7 @@ func TestE2ELoad(t *testing.T) {
 		tc := NewTestingContext(t, ctx, chainImpls, defaultAggregatorClient, indexerMonitor)
 		tc.Timeout = 30 * time.Second
 
-		p, gun := createLoadProfile(in, rps, testDuration, e, selectors, chainImpls, srcChain, dstChain)
+		p, gun := createLoadProfile(ctx, in, rps, testDuration, e, selectors, chainImpls, srcChain, dstChain)
 		overallTimeout := testDuration + (2 * tc.Timeout)
 		vc := load.VerificationContext{Ctx: tc.Ctx, T: tc.T, Impl: tc.Impl}
 		waitForMetrics := load.AssertMessagesAsync(vc, gun.SentMessages(), overallTimeout)
@@ -211,7 +214,7 @@ func TestE2ELoad(t *testing.T) {
 		tc := NewTestingContext(t, ctx, chainImpls, defaultAggregatorClient, indexerMonitor)
 		tc.Timeout = timeoutDuration
 
-		p, gun := createLoadProfile(in, rps, testDuration, e, selectors, chainImpls, srcChain, dstChain)
+		p, gun := createLoadProfile(ctx, in, rps, testDuration, e, selectors, chainImpls, srcChain, dstChain)
 		overallTimeout := testDuration + timeoutDuration
 		vc := load.VerificationContext{Ctx: tc.Ctx, T: tc.T, Impl: tc.Impl}
 		waitForMetrics := load.AssertMessagesAsync(vc, gun.SentMessages(), overallTimeout)
@@ -245,7 +248,7 @@ func TestE2ELoad(t *testing.T) {
 		tc := NewTestingContext(t, ctx, chainImpls, defaultAggregatorClient, indexerMonitor)
 		tc.Timeout = 10 * time.Minute
 
-		p, gun := createLoadProfile(in, rps, testDuration, e, selectors, chainImpls, srcChain, dstChain)
+		p, gun := createLoadProfile(ctx, in, rps, testDuration, e, selectors, chainImpls, srcChain, dstChain)
 		overallTimeout := testDuration + tc.Timeout
 		vc := load.VerificationContext{Ctx: tc.Ctx, T: tc.T, Impl: tc.Impl}
 		waitForMetrics := load.AssertMessagesAsync(vc, gun.SentMessages(), overallTimeout)
@@ -323,7 +326,7 @@ func TestE2ELoad(t *testing.T) {
 
 		tc := NewTestingContext(t, ctx, chainImpls, defaultAggregatorClient, indexerMonitor)
 
-		p, gun := createLoadProfile(in, rps, testDuration, e, selectors, chainImpls, srcChain, dstChain)
+		p, gun := createLoadProfile(ctx, in, rps, testDuration, e, selectors, chainImpls, srcChain, dstChain)
 		overallTimeout := testDuration + (2 * tc.Timeout)
 		vc := load.VerificationContext{Ctx: tc.Ctx, T: tc.T, Impl: tc.Impl}
 		waitForMetrics := load.AssertMessagesAsync(vc, gun.SentMessages(), overallTimeout)
@@ -492,7 +495,7 @@ func TestE2ELoad(t *testing.T) {
 
 		tc := NewTestingContext(t, ctx, chainImpls, defaultAggregatorClient, indexerMonitor)
 
-		p, gun := createLoadProfile(in, rps, testDuration, e, selectors, chainImpls, srcChain, dstChain)
+		p, gun := createLoadProfile(ctx, in, rps, testDuration, e, selectors, chainImpls, srcChain, dstChain)
 		overallTimeout := testDuration + (2 * tc.Timeout)
 		vc := load.VerificationContext{Ctx: tc.Ctx, T: tc.T, Impl: tc.Impl}
 		waitForMetrics := load.AssertMessagesAsync(vc, gun.SentMessages(), overallTimeout)
@@ -608,36 +611,50 @@ func TestStaging(t *testing.T) {
 		// Wait for old txns and nonces to settled before we start the load test
 		time.Sleep(30 * time.Second)
 
-		var wg sync.WaitGroup
+		// Sequential prep: setup txs must not race gun sends on shared nonces.
+		type stagedProfile struct {
+			idx                 int
+			testProfile         load.TestProfileConfig
+			gun                 *EVMTXGun
+			messageRate         int64
+			messageRateDuration time.Duration
+		}
+		var runs []stagedProfile
 		for idx, testProfile := range testConfig.TestProfiles {
 			if !testProfile.Enabled {
 				continue
 			}
+			messageRate, messageRateDuration := load.ParseMessageRate(testProfile.MessageRate)
+			gun, gunErr := NewEVMTransactionGunFromTestConfig(in, &testProfile, testConfig.MessageProfiles, e, chainImpls)
+			require.NoError(t, gunErr)
+			require.NoError(t, gun.PrepareSignerPools(ctx))
+			runs = append(runs, stagedProfile{idx: idx, testProfile: testProfile, gun: gun, messageRate: messageRate, messageRateDuration: messageRateDuration})
+		}
+
+		var wg sync.WaitGroup
+		for _, r := range runs {
 			wg.Add(1)
-			go func(testProfile load.TestProfileConfig, idx int) {
+			go func(r stagedProfile) {
 				defer wg.Done()
-				messageRate, messageRateDuration := load.ParseMessageRate(testProfile.MessageRate)
-				gun, gunErr := NewEVMTransactionGunFromTestConfig(in, &testProfile, testConfig.MessageProfiles, e, chainImpls)
-				require.NoError(t, gunErr)
 				p := wasp.NewProfile().Add(
 					wasp.NewGenerator(
 						&wasp.Config{
 							LoadType:              wasp.RPS,
-							GenName:               fmt.Sprintf("multi-chain-mesh-load-test-%d", idx),
-							Schedule:              wasp.Plain(messageRate, testProfile.LoadDuration),
-							RateLimitUnitDuration: messageRateDuration,
-							Gun:                   gun,
+							GenName:               fmt.Sprintf("multi-chain-mesh-load-test-%d", r.idx),
+							Schedule:              wasp.Plain(r.messageRate, r.testProfile.LoadDuration),
+							RateLimitUnitDuration: r.messageRateDuration,
+							Gun:                   r.gun,
 							Labels:                map[string]string{"go_test_name": "multi-chain-load"},
 							LokiConfig:            nil,
 						}),
 				)
 
-				_, err = p.Run(true)
-				require.NoError(t, err)
+				_, runErr := p.Run(true)
+				require.NoError(t, runErr)
 
 				p.Wait()
-				gun.CloseSentChannel()
-			}(testProfile, idx)
+				r.gun.CloseSentChannel()
+			}(r)
 
 		}
 		wg.Wait()
