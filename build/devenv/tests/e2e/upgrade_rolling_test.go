@@ -64,6 +64,23 @@ func TestE2ERollback_HappyPath(t *testing.T) {
 	t.Run("after full rollback", env.happyPath)
 }
 
+// TestE2EUpgradeThenRollback_HappyPath starts on the images to upgrade from, upgrades each service in rollout
+// order, then rolls each service back in reverse rollout order. The databases stay for all the steps, so the old
+// images must run on the schema and data that the new images wrote.
+func TestE2EUpgradeThenRollback_HappyPath(t *testing.T) {
+	env := newUpgradeEnv(t, false)
+
+	t.Run("before upgrade", env.happyPath)
+	for _, s := range env.steps {
+		env.swap(t, "after upgrading "+s.name, s.name, s.toImage, s.repo, services.UpgradeContainer)
+	}
+	t.Run("after full upgrade", env.happyPath)
+	for _, s := range slices.Backward(env.steps) {
+		env.swap(t, "after rolling back "+s.name, s.name, s.fromImage, s.repo, services.RollbackContainer)
+	}
+	t.Run("after full rollback", env.happyPath)
+}
+
 // upgradeStep is one service container and the images it moves between.
 type upgradeStep struct{ name, repo, fromImage, toImage string }
 
@@ -112,7 +129,7 @@ func newUpgradeEnv(t *testing.T, onTo bool) *upgradeEnv {
 		lib:     lib,
 		src:     chains[0].ChainSelector(),
 		dest:    chains[1].ChainSelector(),
-		proxies: aggregatorProxies(in),
+		proxies: serviceProxies(in),
 	}
 	evmLib, err := ccv.NewLibFromCCVEnv(&ccv.Plog, GetSmokeTestConfig(), chain_selectors.FamilyEVM)
 	require.NoError(t, err)
@@ -135,7 +152,7 @@ func newUpgradeEnv(t *testing.T, onTo bool) *upgradeEnv {
 			}
 			runsStart, err := services.RunsImage(ctx, name, start)
 			require.NoError(t, err)
-			require.True(t, runsStart, "%s does not run %s: start the environment with 'just upgrade-test' or 'just rollback-test'", name, start)
+			require.True(t, runsStart, "%s does not run %s: start the environment with 'just upgrade-test', 'just rollback-test', or 'just upgrade-rollback-test'", name, start)
 			unchanged, err := services.SameImage(ctx, fromImage, image)
 			require.NoError(t, err)
 			if unchanged {
@@ -256,19 +273,31 @@ func requireStaysRunning(t *testing.T, ctx context.Context, name string, d time.
 	}
 }
 
-// aggregatorProxies maps each aggregator container to its nginx TLS proxy container.
-func aggregatorProxies(in *ccv.Cfg) map[string]string {
+// serviceProxies maps each aggregator and indexer replica container to its nginx proxy container.
+func serviceProxies(in *ccv.Cfg) map[string]string {
 	proxies := make(map[string]string)
 	for _, agg := range in.Aggregator {
-		if agg != nil && agg.Out != nil && agg.Out.NginxContainerName != "" {
-			proxies[agg.Out.AggregatorContainerName] = agg.Out.NginxContainerName
+		if agg == nil || agg.Out == nil || agg.Out.NginxContainerName == "" {
+			continue
+		}
+		proxies[agg.Out.AggregatorContainerName] = agg.Out.NginxContainerName
+		for _, replica := range agg.Out.ReplicaContainerNames {
+			proxies[replica] = agg.Out.NginxContainerName
+		}
+	}
+	for _, idx := range in.Indexer {
+		if idx == nil || idx.Out == nil || idx.Out.ProxyContainerName == "" {
+			continue
+		}
+		for _, replica := range idx.Out.ReplicaContainerNames {
+			proxies[replica] = idx.Out.ProxyContainerName
 		}
 	}
 	return proxies
 }
 
-// reloadProxy makes nginx resolve the aggregator host again: it resolves grpc_pass only at load, and the upgraded
-// aggregator can have a new IP.
+// reloadProxy makes nginx resolve the upgraded host again, which can have a new IP. Both proxies
+// re-resolve every 5s; the reload removes that window.
 func reloadProxy(t *testing.T, ctx context.Context, proxy string) {
 	t.Helper()
 	code, out, err := services.Exec(ctx, proxy, "nginx", "-s", "reload")

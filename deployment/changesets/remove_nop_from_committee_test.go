@@ -2,9 +2,12 @@ package changesets
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
+	"strings"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -16,6 +19,7 @@ import (
 
 	ccvdeployment "github.com/smartcontractkit/chainlink-ccv/deployment"
 	"github.com/smartcontractkit/chainlink-ccv/deployment/adapters"
+	"github.com/smartcontractkit/chainlink-ccv/deployment/inventory"
 	"github.com/smartcontractkit/chainlink-ccv/deployment/shared"
 )
 
@@ -198,6 +202,53 @@ func TestRemoveNOPFromCommittee_Validation_RequiresOffchainClient(t *testing.T) 
 	assert.Contains(t, err.Error(), "offchain client is required")
 }
 
+func TestRemoveNOPFromCommitteeInput_DecodesDestinationScope(t *testing.T) {
+	payload := `{"committeeQualifier":"default","nopAlias":"P2pOrg","newThreshold":0,
+		"sourceChainSelectors":[5009297550715157269],"destChainSelectors":[7281642695469137430],
+		"excludeDestChainSelectors":[2308837218439511688]}`
+	dec := json.NewDecoder(strings.NewReader(payload))
+	dec.DisallowUnknownFields()
+	var input RemoveNOPFromCommitteeInput
+	require.NoError(t, dec.Decode(&input))
+	require.Equal(t, "default", input.CommitteeQualifier)
+	require.Equal(t, "P2pOrg", input.NOPAlias)
+	require.Equal(t, []uint64{5009297550715157269}, input.SourceChainSelectors)
+	require.Equal(t, []uint64{7281642695469137430}, input.DestChainSelectors)
+	require.Equal(t, []uint64{2308837218439511688}, input.ExcludeDestChainSelectors)
+}
+
+func TestRemoveNOPFromCommittee_Validation_DestinationScope(t *testing.T) {
+	selA := chainsel.TEST_90000001.Selector
+	selB := chainsel.TEST_90000002.Selector
+	unknown := chainsel.TEST_90000003.Selector
+	ds := datastore.NewMemoryDataStore()
+	for _, sel := range []uint64{selA, selB} {
+		require.NoError(t, ds.Addresses().Add(datastore.AddressRef{
+			ChainSelector: sel, Type: datastore.ContractType("CommitteeVerifier"), Version: semver.MustParse("2.0.0"), Address: "0x01",
+		}))
+	}
+	env := newTestEnvironmentWithOffchain()
+	env.DataStore = ds.Seal()
+	registerEVMOnchain(&stubOnchainAdapter{})
+	input := RemoveNOPFromCommitteeInput{
+		CommitteeQualifier: testQualifier, SourceChainSelectors: []uint64{selA}, NOPAlias: testNOPAlias,
+	}
+
+	input.DestChainSelectors = []uint64{selA, selB}
+	input.ExcludeDestChainSelectors = []uint64{selB}
+	require.NoError(t, RemoveNOPFromCommittee().VerifyPreconditions(env, input))
+	input.DestChainSelectors = []uint64{unknown}
+	input.ExcludeDestChainSelectors = nil
+	require.ErrorContains(t, RemoveNOPFromCommittee().VerifyPreconditions(env, input), "has no CommitteeVerifier")
+	input.DestChainSelectors = nil
+	input.ExcludeDestChainSelectors = []uint64{unknown}
+	require.ErrorContains(t, RemoveNOPFromCommittee().VerifyPreconditions(env, input), "has no CommitteeVerifier")
+	env.DataStore = nil
+	input.ExcludeDestChainSelectors = nil
+	input.DestChainSelectors = []uint64{selA}
+	require.ErrorContains(t, RemoveNOPFromCommittee().VerifyPreconditions(env, input), "datastore is required")
+}
+
 // ---- RemoveNOPOffchain validation ----
 
 func TestRemoveNOPOffchain_Validation_MissingQualifier(t *testing.T) {
@@ -365,6 +416,60 @@ func TestRemoveNOPOffchain_Apply_WritesUpdatedAggregatorConfig(t *testing.T) {
 	require.NoError(t, err)
 	signers := cfg.QuorumConfigs[fmt.Sprintf("%d", sel1)].Signers
 	require.Len(t, signers, 2, "two signers remain after removal")
+}
+
+func TestRemoveNOPOffchain_Apply_PublishesObservedCommittee(t *testing.T) {
+	sel1 := chainsel.TEST_90000001.Selector
+	qualifier := testQualifier
+	verifierAddr := testVerifierAddr
+
+	adapter := &stubFullAdapter{
+		states: map[uint64][]*adapters.CommitteeState{
+			sel1: {{
+				Qualifier: qualifier, ChainSelector: sel1, Address: verifierAddr,
+				SignatureConfigs: []adapters.SignatureConfig{
+					{SourceChainSelector: sel1, Signers: []string{"0xBBB", "0xCCC"}, Threshold: 2},
+				},
+			}},
+		},
+		verifierAddrs: map[uint64]string{sel1: verifierAddr},
+	}
+	registerFullEVMAdapters(adapter)
+	env := deployment.Environment{
+		Logger:      logger.Test(t),
+		BlockChains: newTestBlockChains([]uint64{sel1}),
+		DataStore:   datastore.NewMemoryDataStore().Seal(),
+	}
+
+	out, err := RemoveNOPOffchain().Apply(env, RemoveNOPOffchainInput{
+		CommitteeQualifier:   qualifier,
+		SourceChainSelectors: []uint64{sel1},
+		ServiceIdentifiers:   []string{"my-aggregator"},
+		NOPAlias:             shared.NOPAlias(testNOPAlias),
+	})
+	require.NoError(t, err)
+
+	inv, err := ccvdeployment.GetInventory(out.DataStore.Seal())
+	require.NoError(t, err)
+	var onchain []inventory.Committee
+	for _, c := range inv.Committees {
+		if c.Source == inventory.SourceOnchain {
+			onchain = append(onchain, c)
+		}
+	}
+	require.Len(t, onchain, 1, "the removal run itself publishes the observed committee")
+	assert.Equal(t, uint8(2), onchain[0].Threshold)
+	assert.Equal(t, qualifier, onchain[0].Qualifier, "the qualifier is persisted in the same output, not left to legacy fallback")
+	assert.Len(t, onchain[0].Members, 2, "the removed signer is gone from the inventory in the same run, not after another scan")
+
+	var aggregatorCommittees int
+	for _, c := range inv.Committees {
+		if c.Source == inventory.SourceAggregator {
+			aggregatorCommittees++
+			assert.Equal(t, qualifier, c.Qualifier, "drift and attribution use the saved qualifier")
+		}
+	}
+	assert.Positive(t, aggregatorCommittees)
 }
 
 func TestRemoveNOPOffchain_Apply_UsesAllDiscoveredDestChains(t *testing.T) {

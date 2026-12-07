@@ -2,6 +2,7 @@ package changesets
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -57,6 +58,7 @@ func (a *standaloneExecutorTestAdapter) RequiresNodeChainSupportInJD() bool {
 type standaloneRoutingJDClient struct {
 	foffchain.Client
 	nodes        []*nodev1.Node
+	inventoryErr error
 	chainConfigs []*nodev1.ChainConfig
 	proposals    []*jobv1.ProposeJobRequest
 	jdJobs       map[string]string // node ID -> JD job ID
@@ -68,8 +70,8 @@ var externalJobIDPattern = regexp.MustCompile(`externalJobID = "([^"]+)"`)
 
 func newStandaloneRoutingJDClient() *standaloneRoutingJDClient {
 	return &standaloneRoutingJDClient{nodes: []*nodev1.Node{
-		{Id: standaloneTestVerifierNodeID, Name: string(standaloneTestAlias)},
-		{Id: standaloneTestExecutorNodeID, Name: standaloneTestExecutorNodeName},
+		ccvTestNode(standaloneTestVerifierNodeID, string(standaloneTestAlias), "test", ""),
+		ccvTestNode(standaloneTestExecutorNodeID, standaloneTestExecutorNodeName, "test", standaloneTestExecutorNodeName),
 	}}
 }
 
@@ -101,6 +103,9 @@ func (c *standaloneRoutingJDClient) ListJobs(_ context.Context, req *jobv1.ListJ
 }
 
 func (c *standaloneRoutingJDClient) ListNodes(_ context.Context, req *nodev1.ListNodesRequest, _ ...grpc.CallOption) (*nodev1.ListNodesResponse, error) {
+	if c.inventoryErr != nil && len(req.GetFilter().GetIds()) == 0 {
+		return nil, c.inventoryErr
+	}
 	var nodes []*nodev1.Node
 	for _, node := range c.nodes {
 		if len(req.GetFilter().GetIds()) == 0 || slices.Contains(req.GetFilter().GetIds(), node.GetId()) {
@@ -168,10 +173,11 @@ func (c *standaloneRoutingJDClient) setStatus(proposalID string, status jobv1.Pr
 
 // standaloneApplier runs ApplyExecutorConfig repeatedly, carrying the datastore between runs.
 type standaloneApplier struct {
-	t      *testing.T
-	sel    uint64
-	client *standaloneRoutingJDClient
-	ds     datastore.DataStore
+	t       *testing.T
+	sel     uint64
+	client  *standaloneRoutingJDClient
+	ds      datastore.DataStore
+	nodeIDs []string
 }
 
 func newStandaloneApplier(t *testing.T, adapter *standaloneExecutorTestAdapter) *standaloneApplier {
@@ -179,7 +185,13 @@ func newStandaloneApplier(t *testing.T, adapter *standaloneExecutorTestAdapter) 
 	sel := chainsel.TEST_90000001.Selector
 	adapter.selectors = []uint64{sel}
 	adapters.GetExecutorRegistry().Register(chainsel.FamilyEVM, adapter)
-	return &standaloneApplier{t: t, sel: sel, client: newStandaloneRoutingJDClient(), ds: datastore.NewMemoryDataStore().Seal()}
+	return &standaloneApplier{
+		t:       t,
+		sel:     sel,
+		client:  newStandaloneRoutingJDClient(),
+		ds:      datastore.NewMemoryDataStore().Seal(),
+		nodeIDs: []string{standaloneTestVerifierNodeID, standaloneTestExecutorNodeID},
+	}
 }
 
 func (a *standaloneApplier) seedJobs(jobs ...shared.JobInfo) {
@@ -187,6 +199,14 @@ func (a *standaloneApplier) seedJobs(jobs ...shared.JobInfo) {
 	ds := datastore.NewMemoryDataStore()
 	require.NoError(a.t, ds.Merge(a.ds))
 	require.NoError(a.t, ccvdeployment.SaveJobs(ds, jobs))
+	a.ds = ds.Seal()
+}
+
+func (a *standaloneApplier) seedJDNodes(nodes map[string]ccvdeployment.JDNode) {
+	a.t.Helper()
+	ds := datastore.NewMemoryDataStore()
+	require.NoError(a.t, ds.Merge(a.ds))
+	require.NoError(a.t, ccvdeployment.SaveJDNodes(ds, nodes))
 	a.ds = ds.Seal()
 }
 
@@ -198,7 +218,7 @@ func (a *standaloneApplier) apply(withJD bool, mutate func(*NOPInput)) error {
 	if withJD {
 		env.Offchain = a.client
 	}
-	env.NodeIDs = []string{standaloneTestVerifierNodeID, standaloneTestExecutorNodeID}
+	env.NodeIDs = a.nodeIDs
 	env.DataStore = a.ds
 	cfg := standaloneExecutorTestInput(a.sel)
 	if mutate != nil {
@@ -262,8 +282,60 @@ func TestApplyExecutorConfigStandaloneNodeRouting(t *testing.T) {
 			require.Equal(t, tt.wantRevision, job.LatestProposal().Revision)
 			require.Equal(t, shared.JobProposalStatusPending, job.LatestStatus())
 			require.Empty(t, job.LatestProposal().Spec)
+
+			nodes, err := ccvdeployment.GetJDNodes(a.ds)
+			require.NoError(t, err)
+			require.Len(t, nodes, 2)
+			require.Equal(t, standaloneTestExecutorNodeName, nodes[standaloneTestExecutorNodeID].Name)
+			require.Equal(t, "csa-"+standaloneTestExecutorNodeID, nodes[standaloneTestExecutorNodeID].CSAKey)
+			require.Equal(t, standaloneTestExecutorNodeName, nodes[standaloneTestExecutorNodeID].Labels["target"])
 		})
 	}
+}
+
+func TestApplyExecutorConfigUsesPersistedJDNodeInventory(t *testing.T) {
+	a := newStandaloneApplier(t, &standaloneExecutorTestAdapter{})
+	a.nodeIDs = nil
+	a.seedJDNodes(map[string]ccvdeployment.JDNode{
+		standaloneTestVerifierNodeID: {Name: string(standaloneTestAlias)},
+		standaloneTestExecutorNodeID: {Name: standaloneTestExecutorNodeName},
+	})
+
+	require.NoError(t, a.apply(true, byName))
+	require.Len(t, a.client.proposals, 1)
+	require.Equal(t, standaloneTestExecutorNodeID, a.client.proposals[0].GetNodeId())
+}
+
+func TestApplyExecutorConfigAddsPersistedNodeIDsToCurrentAllowlist(t *testing.T) {
+	a := newStandaloneApplier(t, &standaloneExecutorTestAdapter{})
+	a.nodeIDs = []string{standaloneTestVerifierNodeID}
+	a.seedJDNodes(map[string]ccvdeployment.JDNode{
+		standaloneTestVerifierNodeID: {Name: string(standaloneTestAlias)},
+		standaloneTestExecutorNodeID: {Name: standaloneTestExecutorNodeName},
+	})
+
+	require.NoError(t, a.apply(true, byName))
+	require.Len(t, a.client.proposals, 1)
+	require.Equal(t, standaloneTestExecutorNodeID, a.client.proposals[0].GetNodeId())
+}
+
+func TestApplyExecutorConfigPreservesCurrentNodeIDsWhenInventoryIsStale(t *testing.T) {
+	a := newStandaloneApplier(t, &standaloneExecutorTestAdapter{})
+	a.seedJDNodes(map[string]ccvdeployment.JDNode{
+		standaloneTestVerifierNodeID: {Name: string(standaloneTestAlias)},
+	})
+
+	require.NoError(t, a.apply(true, byName))
+	require.Len(t, a.client.proposals, 1)
+	require.Equal(t, standaloneTestExecutorNodeID, a.client.proposals[0].GetNodeId())
+}
+
+func TestApplyExecutorConfigDoesNotProposeWhenNodeInventorySyncFails(t *testing.T) {
+	a := newStandaloneApplier(t, &standaloneExecutorTestAdapter{})
+	a.client.inventoryErr = errors.New("inventory unavailable")
+
+	require.ErrorContains(t, a.apply(true, byName), "failed to sync JD node inventory")
+	require.Empty(t, a.client.proposals)
 }
 
 func TestApplyExecutorConfigMovesCLJobToExecutorNode(t *testing.T) {

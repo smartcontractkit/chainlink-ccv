@@ -253,11 +253,11 @@ func (c *Cfg) expandAggregators() error {
 				Image:                              agg.Image,
 				Name:                               cloneName,
 				HostPort:                           nextHostPort,
+				Replicas:                           agg.Replicas,
 				SourceCodePath:                     agg.SourceCodePath,
 				RootPath:                           agg.RootPath,
 				CommitteeName:                      agg.CommitteeName,
 				MonitoringOtelExporterHTTPEndpoint: agg.MonitoringOtelExporterHTTPEndpoint,
-				AggregationChannelBufferSize:       agg.AggregationChannelBufferSize,
 				BackgroundWorkerCount:              agg.BackgroundWorkerCount,
 				APIClients:                         deepCopyAggregatorAPIClients(agg.APIClients),
 			}
@@ -369,6 +369,7 @@ func (c *Cfg) expandIndexers() error {
 			clone := &services.IndexerInput{
 				Image:                            idx.Image,
 				Port:                             nextPort,
+				Replicas:                         idx.Replicas,
 				SourceCodePath:                   idx.SourceCodePath,
 				RootPath:                         idx.RootPath,
 				CommitteeVerifierNameToQualifier: copyStringMap(idx.CommitteeVerifierNameToQualifier),
@@ -545,6 +546,7 @@ func generateExecutorJobSpecs(
 		if err != nil {
 			return nil, fmt.Errorf("failed to generate executor configs for qualifier %s: %w", qualifier, err)
 		}
+		e.DataStore = output.DataStore.Seal()
 
 		// e2e gate: reconstruct the pool from the just-persisted job specs and require
 		// it to match the topology-derived input. Mismatch fails the bring-up.
@@ -648,6 +650,7 @@ func generateVerifierJobSpecs(
 			if err != nil {
 				return nil, fmt.Errorf("failed to generate verifier configs for committee %s: %w", committeeName, err)
 			}
+			e.DataStore = output.DataStore.Seal()
 
 			// e2e gate: reconstruct committee membership from live on-chain state +
 			// JD + the just-persisted signer index, and require it to match the

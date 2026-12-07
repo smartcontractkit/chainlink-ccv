@@ -40,7 +40,6 @@ import (
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
 
-	ccvdeployment "github.com/smartcontractkit/chainlink-ccv/deployment"
 	"github.com/smartcontractkit/chainlink-ccv/deployment/adapters"
 	"github.com/smartcontractkit/chainlink-ccv/deployment/operations/fetch_signing_keys"
 	"github.com/smartcontractkit/chainlink-ccv/deployment/sequences"
@@ -122,7 +121,7 @@ func AddNOPToCommittee() deployment.ChangeSetV2[AddNOPToCommitteeInput] {
 		}
 		writes := committeeWrites{mcms: cfg.MCMS}
 		if err := applySignerChangesOnchain(e, cfg.CommitteeQualifier, cfg.NOPAlias, signerFamily,
-			cfg.SourceChainSelectors, cfg.NewThreshold, buildAddSignerChange, &writes); err != nil {
+			cfg.SourceChainSelectors, destinationChainScope{}, cfg.NewThreshold, buildAddSignerChange, &writes); err != nil {
 			return deployment.ChangesetOutput{}, err
 		}
 		return writes.output(e)
@@ -152,6 +151,27 @@ func validateStep1NOP(e deployment.Environment, qualifier, nopAlias string, sour
 	return nil
 }
 
+type destinationChainScope struct {
+	included []uint64
+	excluded []uint64
+}
+
+func (s destinationChainScope) filter(chains []uint64) []uint64 {
+	if len(s.included) == 0 && len(s.excluded) == 0 {
+		return chains
+	}
+	filtered := make([]uint64, 0, len(chains))
+	for _, sel := range chains {
+		if len(s.included) > 0 && !slices.Contains(s.included, sel) {
+			continue
+		}
+		if !slices.Contains(s.excluded, sel) {
+			filtered = append(filtered, sel)
+		}
+	}
+	return filtered
+}
+
 // applySignerChangesOnchain is the shared apply core of AddNOPToCommittee and RemoveNOPFromCommittee.
 // It collects into writes the ApplySignatureConfigs writes the deployer key could not execute.
 func applySignerChangesOnchain(
@@ -160,6 +180,7 @@ func applySignerChangesOnchain(
 	nopAlias string,
 	signerFamily string,
 	sourceChainSelectors []uint64,
+	destScope destinationChainScope,
 	newThreshold uint8,
 	buildChange func(*adapters.CommitteeState, string, uint8, []uint64) (adapters.SignatureConfigChange, error),
 	writes *committeeWrites,
@@ -172,6 +193,7 @@ func applySignerChangesOnchain(
 	}
 
 	committeeChains := adapters.AllDeployedCommitteeVerifierChains(e.DataStore, committeeQualifier)
+	committeeChains = destScope.filter(committeeChains)
 	if len(committeeChains) == 0 {
 		return fmt.Errorf(
 			"no dest chains found with committee verifier for qualifier %q — ensure adapters are registered and the committee is deployed",
@@ -306,21 +328,14 @@ func AddNOPOffchain() deployment.ChangeSetV2[AddNOPOffchainInput] {
 			return deployment.ChangesetOutput{}, fmt.Errorf("no dest chains found for committee %q", cfg.CommitteeQualifier)
 		}
 
-		committee, err := buildAggregatorCommittee(e, cfg.CommitteeQualifier, committeeChains, nil)
+		committee, states, err := buildAggregatorCommittee(e, cfg.CommitteeQualifier, committeeChains, nil)
 		if err != nil {
 			return deployment.ChangesetOutput{}, fmt.Errorf("failed to build aggregator config: %w", err)
 		}
 
-		outputDS := datastore.NewMemoryDataStore()
-		if e.DataStore != nil {
-			if err := outputDS.Merge(e.DataStore); err != nil {
-				return deployment.ChangesetOutput{}, fmt.Errorf("failed to merge datastore: %w", err)
-			}
-		}
-		for _, svcID := range cfg.ServiceIdentifiers {
-			if err := ccvdeployment.SaveAggregatorConfig(outputDS, svcID, committee); err != nil {
-				return deployment.ChangesetOutput{}, fmt.Errorf("failed to save aggregator config for %q: %w", svcID, err)
-			}
+		outputDS, err := saveAggregatorRun(e, cfg.ServiceIdentifiers, committee, cfg.CommitteeQualifier, committeeChains, states)
+		if err != nil {
+			return deployment.ChangesetOutput{}, err
 		}
 
 		manageDS, reports, err := provisionVerifierJobForNOP(e, cfg, committeeChains, outputDS.Seal())

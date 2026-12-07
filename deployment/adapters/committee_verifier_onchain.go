@@ -5,8 +5,17 @@ import (
 
 	mcmstypes "github.com/smartcontractkit/mcms/types"
 
+	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 )
+
+// CommitteeVerifierChainDiscovery is an optional extension of CommitteeVerifierOnchainAdapter.
+// It lists every chain holding a CommitteeVerifier address ref, regardless of qualifier or
+// aggregator config, so inventory scans cannot silently skip a deployed verifier.
+type CommitteeVerifierChainDiscovery interface {
+	// DeployedCommitteeVerifierChains returns every chain with a CommitteeVerifier address ref.
+	DeployedCommitteeVerifierChains(ds datastore.DataStore) []uint64
+}
 
 // SignatureConfigChange describes an update to a CommitteeVerifier's signature configs.
 type SignatureConfigChange struct {
@@ -27,7 +36,8 @@ type CommitteeVerifierOnchainAdapter interface {
 	ScanCommitteeStates(ctx context.Context, env deployment.Environment, chainSelector uint64) ([]*CommitteeState, error)
 
 	// ApplySignatureConfigs applies the given change to the CommitteeVerifier at
-	// destChainSelector for the given committee qualifier.
+	// destChainSelector for the given committee qualifier. Implementations may split
+	// the change into multiple batch operations to respect transaction gas caps.
 	ApplySignatureConfigs(
 		ctx context.Context,
 		env deployment.Environment,

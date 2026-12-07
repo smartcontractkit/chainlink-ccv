@@ -8,9 +8,13 @@ import (
 	"github.com/stretchr/testify/require"
 
 	chainsel "github.com/smartcontractkit/chain-selectors"
+	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	"github.com/smartcontractkit/chainlink-deployments-framework/offchain"
 
+	ccvdeployment "github.com/smartcontractkit/chainlink-ccv/deployment"
+	"github.com/smartcontractkit/chainlink-ccv/deployment/adapters"
+	"github.com/smartcontractkit/chainlink-ccv/deployment/inventory"
 	"github.com/smartcontractkit/chainlink-ccv/deployment/shared"
 )
 
@@ -190,6 +194,97 @@ func TestDeriveVerifierInput_MatchesHandBuiltStandaloneInput(t *testing.T) {
 	}
 
 	assert.Equal(t, want, deriveVerifierInput(cfg))
+}
+
+func TestApplyVerifierExecutorConfigPreservesBothJobOutputs(t *testing.T) {
+	sel := chainsel.TEST_90000001.Selector
+	registerEVMChainTypeForIdentities()
+	registerFullEVMAdapters(&stubFullAdapter{
+		states:        map[uint64][]*adapters.CommitteeState{sel: nil},
+		verifierAddrs: map[uint64]string{sel: "0xcommittee"},
+	})
+	env := newTestEnvForApply(t, "nop1", []uint64{sel})
+	env.GetContext = t.Context
+	addCCVTestEVMChainSupport(t, env, sel)
+
+	out, err := ApplyVerifierExecutorConfig().Apply(env, validCombinedVerifierExecutorInput(sel))
+	require.NoError(t, err)
+	jobs, err := ccvdeployment.GetAllJobs(out.DataStore.Seal())
+	require.NoError(t, err)
+	require.Len(t, jobs["nop1"], 2, "the executor output must retain the verifier job metadata")
+	signers, err := ccvdeployment.GetNOPSigners(out.DataStore.Seal())
+	require.NoError(t, err)
+	require.Equal(t, "0xAAA", signers["nop1"][chainsel.FamilyEVM])
+
+	nodes, err := ccvdeployment.GetJDNodes(out.DataStore.Seal())
+	require.NoError(t, err)
+	require.Len(t, nodes, 1)
+}
+
+func TestApplyVerifierExecutorConfigUsesPersistedJDNodeInventory(t *testing.T) {
+	sel := chainsel.TEST_90000001.Selector
+	registerEVMChainTypeForIdentities()
+	registerFullEVMAdapters(&stubFullAdapter{
+		states:        map[uint64][]*adapters.CommitteeState{sel: nil},
+		verifierAddrs: map[uint64]string{sel: "0xcommittee"},
+	})
+	env := newTestEnvForApply(t, "nop1", []uint64{sel})
+	env.GetContext = t.Context
+	env.NodeIDs = nil
+	ds := datastore.NewMemoryDataStore()
+	require.NoError(t, ccvdeployment.SaveJDNodes(ds, map[string]ccvdeployment.JDNode{
+		"node-nop1": {Name: "nop1"},
+	}))
+	env.DataStore = ds.Seal()
+	addCCVTestEVMChainSupport(t, env, sel)
+
+	out, err := ApplyVerifierExecutorConfig().Apply(env, validCombinedVerifierExecutorInput(sel))
+	require.NoError(t, err)
+	jobs, err := ccvdeployment.GetAllJobs(out.DataStore.Seal())
+	require.NoError(t, err)
+	require.Len(t, jobs["nop1"], 2)
+}
+
+func TestApplyVerifierExecutorConfigPublishesObservedCommittees(t *testing.T) {
+	sel := chainsel.TEST_90000001.Selector
+	signer := "0x7e5f4552091a69125d5dfcb7b8c2659029395bdf"
+	registerEVMChainTypeForIdentities()
+	registerFullEVMAdapters(&stubFullAdapter{
+		states: map[uint64][]*adapters.CommitteeState{sel: {{
+			Qualifier: "default", ChainSelector: sel, Address: "0xcommittee",
+			SignatureConfigs: []adapters.SignatureConfig{{SourceChainSelector: sel, Threshold: 2, Signers: []string{signer}}},
+		}}},
+		verifierAddrs: map[uint64]string{sel: "0xcommittee"},
+	})
+	env := newTestEnvForApply(t, "nop1", []uint64{sel})
+	env.GetContext = t.Context
+	addCCVTestEVMChainSupport(t, env, sel)
+	cfg := validCombinedVerifierExecutorInput(sel)
+	cfg.NOPs[0].SignerAddressByFamily = map[string]string{chainsel.FamilyEVM: signer}
+
+	out, err := ApplyVerifierExecutorConfig().Apply(env, cfg)
+	require.NoError(t, err)
+
+	inv, err := ccvdeployment.GetInventory(out.DataStore.Seal())
+	require.NoError(t, err)
+	var onchain []inventory.Committee
+	for _, c := range inv.Committees {
+		if c.Source == inventory.SourceOnchain {
+			onchain = append(onchain, c)
+		}
+	}
+	require.Len(t, onchain, 1, "a normal run publishes the observed committee on the first run")
+	require.Len(t, onchain[0].VerifierDeployments, 1)
+	assert.Equal(t, inventory.ChainSelector(sel), onchain[0].VerifierDeployments[0].Chain)
+	assert.Equal(t, inventory.ChainSelector(sel), onchain[0].SourceChain)
+	assert.Equal(t, uint8(2), onchain[0].Threshold)
+	require.Len(t, onchain[0].Members, 1)
+	assert.Equal(t, signer, onchain[0].Members[0].SignerAddress)
+	assert.Equal(t, "nop1", onchain[0].Members[0].NOPAlias)
+
+	require.Len(t, inv.Refreshes, 1)
+	assert.Empty(t, inv.Refreshes[0].LastError)
+	assert.False(t, inv.Refreshes[0].LastSuccessAt.IsZero())
 }
 
 func TestDeriveExecutorInput_MatchesHandBuiltStandaloneInput(t *testing.T) {

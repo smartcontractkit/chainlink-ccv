@@ -74,6 +74,13 @@ type FinalityViolationReporter interface {
 	FinalityViolated() bool
 }
 
+// LogBlockRangeLimiter is an optional SourceReader capability for readers whose log queries must stay within a
+// block span, such as an RPC reader behind a provider that caps eth_getLogs. The verifier sizes its scans to it.
+type LogBlockRangeLimiter interface {
+	// MaxLogBlockRange is the most blocks one log query may span, counting both ends. Zero means no limit.
+	MaxLogBlockRange() uint64
+}
+
 // SourceHealthReporter is an optional SourceReader capability for a chain's own health signal, such as the
 // EVM log poller's. Finality violations are not part of it: they are reported only through FinalityViolationReporter.
 type SourceHealthReporter interface {
@@ -144,6 +151,15 @@ type CCTPCodec interface {
 	DecodeAddress(address string) (protocol.UnknownAddress, error)
 }
 
+// CCIPAPIParser parses the chain-specific values in CCIP API results, such as fee token addresses.
+// A chain family implements it so callers never branch on the family. It is separate from CCTPCodec
+// as it is not a guarantee that a given chain family will support CCTP thereby not implementing CCTPCodec.
+type CCIPAPIParser interface {
+	// DecodeAddress parses an address string from a CCIP API result into the chain's native address bytes.
+	// It returns an error if the string is not a valid address for the chain.
+	DecodeAddress(address string) (protocol.UnknownAddress, error)
+}
+
 // FeeQuoterReader reads a chain's Fee Quoter contract.
 //
 // Thread-safety: All methods must be safe for concurrent calls.
@@ -159,6 +175,9 @@ type FeeQuoterWriter interface {
 	// UpdatePrices generates and broadcasts a transaction for the given fee token
 	// and gas token price updates to the chain.
 	UpdatePrices(ctx context.Context, tokenPrices []protocol.FeeTokenPriceUpdate, gasPrices []protocol.GasTokenPriceUpdate) (string, error)
+	// EstimateUpdateCost returns the cost of the transaction UpdatePrices would send for the same
+	// updates, without sending it, in whole native tokens with 1e36 precision (the scale of GasPriceReader.GetGasPrice).
+	EstimateUpdateCost(ctx context.Context, tokenPrices []protocol.FeeTokenPriceUpdate, gasPrices []protocol.GasTokenPriceUpdate) (*big.Int, error)
 	// GetTransactionStatus returns the TXM's status of a transaction, by the idempotency key
 	GetTransactionStatus(ctx context.Context, txID string) (commontypes.TransactionStatus, error)
 }
@@ -187,6 +206,8 @@ type Accessor interface {
 	ContractTransmitter() (ContractTransmitter, error)
 	// CCTPCodec returns the CCTPCodec for this chain, or an error if not available.
 	CCTPCodec() (CCTPCodec, error)
+	// CCIPAPIParser returns the CCIPAPIParser for this chain, or an error if not available.
+	CCIPAPIParser() (CCIPAPIParser, error)
 	// FeeQuoterReader returns the FeeQuoterReader for this chain, or an error if not available.
 	FeeQuoterReader() (FeeQuoterReader, error)
 	// FeeQuoterWriter returns the FeeQuoterWriter for this chain, or an error if not available.

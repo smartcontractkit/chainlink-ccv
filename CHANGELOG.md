@@ -1,5 +1,69 @@
 # Changelog
 
+## [0.24.0](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.23.0...v0.24.0) (2026-11-30)
+
+
+### Features
+
+* **indexer:** keep the worker state on each message ([#1635](https://github.com/smartcontractkit/chainlink-ccv/issues/1635)) ([433f5ac](https://github.com/smartcontractkit/chainlink-ccv/commit/433f5acc3bfd78e02e12d7dca6a324805755ed78))
+* **indexer:** lock database migrations across replicas ([#1631](https://github.com/smartcontractkit/chainlink-ccv/issues/1631)) ([3929116](https://github.com/smartcontractkit/chainlink-ccv/commit/39291167326c1c9e35ba1a3bbb24b4b80dfe61ac))
+* **indexer:** message replay puts messages back in the worker queue ([#1637](https://github.com/smartcontractkit/chainlink-ccv/issues/1637)) ([c6797d2](https://github.com/smartcontractkit/chainlink-ccv/commit/c6797d201b87e72e5aec995798e1bac4eb44b3b5))
+* **indexer:** workers claim messages from Postgres on all replicas ([#1636](https://github.com/smartcontractkit/chainlink-ccv/issues/1636)) ([71a6dac](https://github.com/smartcontractkit/chainlink-ccv/commit/71a6dac181c86adab673d9cea6e10f1347143c74))
+* **pricer:** Add CCIP API Accessor for Address Decoding ([#1629](https://github.com/smartcontractkit/chainlink-ccv/issues/1629)) ([6661002](https://github.com/smartcontractkit/chainlink-ccv/commit/66610021d16fb06f12959adcc94c3b8dc0893cdf))
+
+
+### Bug Fixes
+
+* **aggregator:** Serialize seq_num increment for aggregator report ([#1643](https://github.com/smartcontractkit/chainlink-ccv/issues/1643)) ([b11e4a9](https://github.com/smartcontractkit/chainlink-ccv/commit/b11e4a9966572c9d340cb6f34ac5273d397862e8))
+* **deps:** bump chain-selectors ([#1645](https://github.com/smartcontractkit/chainlink-ccv/issues/1645)) ([4e53d83](https://github.com/smartcontractkit/chainlink-ccv/commit/4e53d832e3093d09d5689361530944003d952c05))
+* execution attempt poller log splitting ([#1652](https://github.com/smartcontractkit/chainlink-ccv/issues/1652)) ([ce1daed](https://github.com/smartcontractkit/chainlink-ccv/commit/ce1daed582db6a4fecc2663e0f17710aaf7f4f58))
+* **indexer:** retry a message when a configured verifier did not start ([#1634](https://github.com/smartcontractkit/chainlink-ccv/issues/1634)) ([ec509c1](https://github.com/smartcontractkit/chainlink-ccv/commit/ec509c19793fb0ae67d1b6fae934614c535dc440))
+
+## [0.23.0](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.22.1...v0.23.0) (2026-11-23)
+
+
+### Features
+
+* **evm:** support send-only nodes in standalone ([#1626](https://github.com/smartcontractkit/chainlink-ccv/issues/1626)) ([85341f9](https://github.com/smartcontractkit/chainlink-ccv/commit/85341f9e1da4434fd0accc735453d06c6fcbb783))
+* **pricer:** FeeQuoter Reader include decimals in FQState ([#1620](https://github.com/smartcontractkit/chainlink-ccv/issues/1620)) ([b8f6cdd](https://github.com/smartcontractkit/chainlink-ccv/commit/b8f6cdd566855410d035866b9e72528d91356d65))
+
+
+### Bug Fixes
+
+* detect executor config drift and stabilize tests ([#1622](https://github.com/smartcontractkit/chainlink-ccv/issues/1622)) ([9bd7f37](https://github.com/smartcontractkit/chainlink-ccv/commit/9bd7f3798d65f9aba00e5ecdec87433531f14f9f))
+* **executor:** release nonces after gas rejections ([#1624](https://github.com/smartcontractkit/chainlink-ccv/issues/1624)) ([bd85f2e](https://github.com/smartcontractkit/chainlink-ccv/commit/bd85f2ec3d8a27f0fcfedeee467055622379d68d))
+
+## [0.22.1](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.22.0...v0.22.1) (2026-11-20)
+
+
+### Bug Fixes
+
+* **executor:** decouple source addresses from destination config ([#1619](https://github.com/smartcontractkit/chainlink-ccv/issues/1619)) ([4c6d6b9](https://github.com/smartcontractkit/chainlink-ccv/commit/4c6d6b93b954fb1a1e35e01ca694212440ff9148))
+* **executor:** harden TXM v2 recovery and retries ([#1587](https://github.com/smartcontractkit/chainlink-ccv/issues/1587)) ([ca1fccb](https://github.com/smartcontractkit/chainlink-ccv/commit/ca1fccbf3067736d94f9c92bf28e84c57e6a8e76))
+* **verifier:** honor RPC limits and detect stalled reads ([#1586](https://github.com/smartcontractkit/chainlink-ccv/issues/1586)) ([b4e10dc](https://github.com/smartcontractkit/chainlink-ccv/commit/b4e10dc4e738db0de65dac1746232eb085cc2e04))
+
+## [0.22.0](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.21.0...v0.22.0) (2026-11-19)
+
+
+### Features
+
+* **aggregator:** replace aggregation channels with a durable job queue ([#1592](https://github.com/smartcontractkit/chainlink-ccv/issues/1592)) ([13afa02](https://github.com/smartcontractkit/chainlink-ccv/commit/13afa020dbd8c3cf117c2f1520c04d065461a87b))
+* **executor:** enable EVM transmitter balance monitoring ([#1609](https://github.com/smartcontractkit/chainlink-ccv/issues/1609)) ([b4708b1](https://github.com/smartcontractkit/chainlink-ccv/commit/b4708b1409334534ae43649dae424015c749ad04))
+* **Pricer:** Add Optional Gas Limit Overrides to Pricer Config ([#1605](https://github.com/smartcontractkit/chainlink-ccv/issues/1605)) ([3722768](https://github.com/smartcontractkit/chainlink-ccv/commit/3722768d2f7eb98ed13ed5661018a4108133bbc8))
+* **pricer:** Add Update Price Estimation ([#1608](https://github.com/smartcontractkit/chainlink-ccv/issues/1608)) ([81c5abd](https://github.com/smartcontractkit/chainlink-ccv/commit/81c5abd3d2d23ca7c0cd6e844cbd781d5b878ff4))
+
+
+### Bug Fixes
+
+* **executor:** initialize only assigned standalone chains ([#1616](https://github.com/smartcontractkit/chainlink-ccv/issues/1616)) ([691d3a9](https://github.com/smartcontractkit/chainlink-ccv/commit/691d3a9b65d74543855fd5d18edd90cebcd4127d))
+
+## [0.21.0](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.20.0...v0.21.0) (2026-11-17)
+
+
+### Features
+
+* **pricer:** add ability to trace transaction status ([#1602](https://github.com/smartcontractkit/chainlink-ccv/issues/1602)) ([2824a3d](https://github.com/smartcontractkit/chainlink-ccv/commit/2824a3d5e8655a07af81b868075feeac0ad7a229))
+
 ## [0.20.0](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.19.0...v0.20.0) (2026-11-16)
 
 

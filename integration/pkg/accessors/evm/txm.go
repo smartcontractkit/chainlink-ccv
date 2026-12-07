@@ -3,6 +3,7 @@ package evm
 import (
 	"context"
 	"fmt"
+	"math"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
@@ -27,10 +28,9 @@ import (
 // back into the store at a known nonce, and txmgr.NewTxmV2 builds the store internally and never
 // exposes it (chainlink-evm pkg/txmgr/builder.go).
 //
-// So newTxmV2 assembles the same objects that builder does, from the same exported constructors,
-// and keeps the store reference. It is a fork of upstream's builder and will drift if that builder
-// changes. The intended end state is for NewTxmV2 to accept a store manager, after which this file
-// goes away.
+// So newTxmV2 mirrors upstream's builder to retain the store. This fork can drift, and its
+// deterministic error handler and metrics wrapper are CCV additions that must be upstreamed or
+// retained before this file is removed.
 type txmV2 struct {
 	txmgr.TxManager
 
@@ -67,10 +67,8 @@ func newTxmV2(
 	feeCfg := txmgr.NewEvmTxmFeeConfig(cfg.GasEstimator())
 	gasCfg := cfg.GasEstimator()
 
-	// AutoPurge drives the stuck transaction detector, which marks a transaction purgeable when the
-	// chain stops making progress on it. newChainlinkEVMConfig leaves it off (see the note there),
-	// so this branch is not taken today; it is wired up so that turning AutoPurge on is a config
-	// change rather than a code change.
+	// AutoPurge follows node config when Enabled, Threshold, and MinAttempts are set. The stuck
+	// transaction detector then marks transactions purgeable when the chain stops making progress.
 	var stuckTxDetector txm.StuckTxDetector
 	if autoPurge := cfg.Transactions().AutoPurge(); autoPurge.Enabled() {
 		var detectionURL string
@@ -94,10 +92,20 @@ func newTxmV2(
 	}
 
 	emptyTxGasLimit := gasCfg.LimitTransfer()
-	attemptBuilder := txm.NewAttemptBuilder(feeCfg.PriceMaxKey, estimator, chainKeystore, emptyTxGasLimit, false)
+	attemptBuilder := txm.NewAttemptBuilder(feeCfg.PriceMaxKey, withPurgeFeeFallback(estimator, gasCfg), chainKeystore,
+		emptyTxGasLimit, false)
 	store := storage.NewInMemoryStoreManager(lggr, chainID)
-	metrics := txm.NewTxmMetrics(lggr, chainID)
+	metrics := NewCCVTxmMetrics(lggr, chainID)
 
+	blockTime := *txmV2Cfg.BlockTime()
+	resendAfter := cfg.Transactions().ResendAfterThreshold()
+	retryThreshold := retryBlockThreshold(feeCfg.BumpThreshold(), resendAfter, blockTime)
+	if feeCfg.BumpThreshold() == 0 {
+		lggr.Infow("BumpThreshold is 0, so TXM v2 rebroadcasts at the v1 resend cadence instead of every block",
+			"retryBlockThreshold", retryThreshold, "resendAfterThreshold", resendAfter, "blockTime", blockTime)
+	}
+
+	errorHandler := &deterministicTxErrorHandler{client: wrappedClient, metrics: metrics}
 	inner := txm.NewTxm(
 		lggr,
 		chainID,
@@ -106,16 +114,16 @@ func newTxmV2(
 		store,
 		stuckTxDetector,
 		txm.Config{
-			EIP1559:   feeCfg.EIP1559DynamicFees(),
-			BlockTime: *txmV2Cfg.BlockTime(),
-			//nolint:gosec // G115: mirrors upstream's cast in pkg/txmgr/builder.go
-			RetryBlockThreshold: uint16(feeCfg.BumpThreshold()),
+			EIP1559:             feeCfg.EIP1559DynamicFees(),
+			BlockTime:           blockTime,
+			RetryBlockThreshold: retryThreshold,
 			EmptyTxLimitDefault: emptyTxGasLimit,
 		},
 		chainKeystore,
-		nil, // No error handler: that is dual broadcast's, which is rejected above.
+		errorHandler,
 		metrics,
 	)
+	errorHandler.getNonce = inner.GetNonce
 
 	orchestrator := txm.NewTxmOrchestrator[common.Hash, *evmtypes.Head](
 		lggr,
@@ -128,6 +136,26 @@ func newTxmV2(
 	)
 
 	return &txmV2{TxManager: orchestrator, store: store, emptyTxGasLimit: emptyTxGasLimit}, nil
+}
+
+// retryBlockThreshold converts v1's BumpThreshold into TXM v2's rebroadcast threshold, in blocks.
+// v1 reads zero as "never bump" but still resends every ResendAfterThreshold, while v2 would
+// rebroadcast every tick, so zero maps to that resend cadence, or to the maximum when resend is off.
+func retryBlockThreshold(bumpThreshold uint64, resendAfter, blockTime time.Duration) uint16 {
+	if bumpThreshold > 0 {
+		if bumpThreshold > math.MaxUint16 {
+			return math.MaxUint16
+		}
+		return uint16(bumpThreshold)
+	}
+	if resendAfter <= 0 || blockTime <= 0 {
+		return math.MaxUint16
+	}
+	blocks := (resendAfter + blockTime - 1) / blockTime
+	if blocks > math.MaxUint16 {
+		return math.MaxUint16
+	}
+	return uint16(blocks) //nolint:gosec // G115: blocks is in [1, MaxUint16], both durations being positive
 }
 
 // orphanedNonces reports the nonces an address has in the mempool that this process did not put
@@ -173,14 +201,13 @@ func withNonceTimeout(
 // The contents of the original transaction are gone with the process that created it, and there is
 // no portable way to read them back: recovering them would need the mempool contents, which public
 // RPC providers do not expose. So this seeds an empty transaction, which chainlink-evm creates with
-// IsPurgeable set. That makes the attempt builder price it as a purge attempt and makes the backfill
-// loop rebroadcast it every tick with a bumped fee, escalating until it displaces the original.
+// IsPurgeable set. The attempt builder prices it with GetMaxFee straight away, with no bumps, and the
+// backfill loop rebroadcasts it every tick, re-priced from the current market each time.
 // Displacing rather than completing the original is the point: the executor re-drives the message
 // from on-chain state, so what matters is that the nonce stops blocking everything behind it.
 //
-// The first attempts may be rejected as "replacement transaction underpriced", because the original
-// transaction's fee is unknown and the replacement has to beat it. chainlink-evm classifies that
-// error as retryable, so the escalation converges rather than stalling.
+// An attempt can still be rejected as "replacement transaction underpriced" when the original paid
+// more than the max fee; it is retried each tick, and an original priced above market mines anyway.
 func (t *txmV2) seedOrphanedNonce(ctx context.Context, address common.Address, nonce uint64) error {
 	if _, err := t.store.CreateEmptyUnconfirmedTransaction(ctx, address, nonce, t.emptyTxGasLimit); err != nil {
 		return fmt.Errorf("failed to seed recovery transaction at nonce %d for %s: %w", nonce, address, err)

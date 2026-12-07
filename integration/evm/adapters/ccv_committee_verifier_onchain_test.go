@@ -2,8 +2,10 @@ package adapters_test
 
 import (
 	"math/big"
+	"strings"
 	"testing"
 
+	"github.com/ethereum/go-ethereum/accounts/abi"
 	"github.com/ethereum/go-ethereum/accounts/abi/bind"
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/ethereum/go-ethereum/core/types"
@@ -131,6 +133,19 @@ func requireSingleBatchOp(t *testing.T, ops []mcmstypes.BatchOperation, verifier
 	return ops[0]
 }
 
+func decodeApplySignatureConfigs(t *testing.T, data []byte) committee_verifier.ApplySignatureConfigsArgs {
+	t.Helper()
+	parsed, err := abi.JSON(strings.NewReader(committee_verifier.CommitteeVerifierABI))
+	require.NoError(t, err)
+	values, err := parsed.Methods["applySignatureConfigs"].Inputs.Unpack(data[4:])
+	require.NoError(t, err)
+	require.Len(t, values, 2)
+	return committee_verifier.ApplySignatureConfigsArgs{
+		SourceChainSelectorsToRemove: *abi.ConvertType(values[0], new([]uint64)).(*[]uint64),
+		SignatureConfigs:             *abi.ConvertType(values[1], new([]committee_verifier.SignatureConfig)).(*[]committee_verifier.SignatureConfig),
+	}
+}
+
 func TestEVMCCVCommitteeVerifierOnchainAdapter_SetAllowedFinalityConfig(t *testing.T) {
 	e, chain, verifier := newCommitteeVerifierEnv(t, false)
 	adapter := &adapters.EVMCCVCommitteeVerifierOnchainAdapter{}
@@ -190,6 +205,61 @@ func TestEVMCCVCommitteeVerifierOnchainAdapter_ApplySignatureConfigs(t *testing.
 
 	executeBatchOp(t, chain, owner, op)
 	require.Equal(t, uint8(2), threshold(), "executing the batch op as owner must apply the change")
+}
+
+func TestEVMCCVCommitteeVerifierOnchainAdapter_ApplySignatureConfigs_ChunksLargeUpdates(t *testing.T) {
+	e, chain, verifier := newCommitteeVerifierEnv(t, false)
+	adapter := &adapters.EVMCCVCommitteeVerifierOnchainAdapter{}
+	signers := []string{
+		"0x00000000000000000000000000000000000000A1",
+		"0x00000000000000000000000000000000000000A2",
+	}
+	removedSource := uint64(999)
+	ops, err := adapter.ApplySignatureConfigs(t.Context(), e, testChainSelector, cvQualifier, ccvdeploymentadapters.SignatureConfigChange{
+		NewConfigs: []ccvdeploymentadapters.SignatureConfig{{SourceChainSelector: removedSource, Signers: signers, Threshold: 1}},
+	})
+	require.NoError(t, err)
+	require.Empty(t, ops)
+
+	owner := handOwnershipToUser(t, chain, verifier)
+	change := ccvdeploymentadapters.SignatureConfigChange{RemovedSourceChainSelectors: []uint64{removedSource}}
+	for i := range 12 {
+		change.NewConfigs = append(change.NewConfigs, ccvdeploymentadapters.SignatureConfig{
+			SourceChainSelector: uint64(i + 1), Signers: signers, Threshold: 1,
+		})
+	}
+	ops, err = adapter.ApplySignatureConfigs(t.Context(), e, testChainSelector, cvQualifier, change)
+	require.NoError(t, err)
+	require.Len(t, ops, 4)
+	for i, op := range ops {
+		require.Equal(t, mcmstypes.ChainSelector(testChainSelector), op.ChainSelector)
+		require.Len(t, op.Transactions, 1)
+		require.Equal(t, verifier.Address(), common.HexToAddress(op.Transactions[0].To))
+		args := decodeApplySignatureConfigs(t, op.Transactions[0].Data)
+		require.Len(t, args.SignatureConfigs, 3)
+		if i == 0 {
+			require.Equal(t, []uint64{removedSource}, args.SourceChainSelectorsToRemove)
+		} else {
+			require.Empty(t, args.SourceChainSelectorsToRemove)
+		}
+		for j, cfg := range args.SignatureConfigs {
+			require.Equal(t, uint64(i*3+j+1), cfg.SourceChainSelector)
+		}
+	}
+
+	for _, op := range ops {
+		executeBatchOp(t, chain, owner, op)
+	}
+	removed, err := verifier.GetSignatureConfig(&bind.CallOpts{}, removedSource)
+	require.NoError(t, err)
+	require.Zero(t, removed.Threshold)
+	require.Empty(t, removed.Signers)
+	for _, want := range change.NewConfigs {
+		got, err := verifier.GetSignatureConfig(&bind.CallOpts{}, want.SourceChainSelector)
+		require.NoError(t, err)
+		require.Equal(t, want.Threshold, got.Threshold)
+		require.Len(t, got.Signers, len(want.Signers))
+	}
 }
 
 func TestEVMCCVCommitteeVerifierOnchainAdapter_ApplyAllowlistUpdates(t *testing.T) {

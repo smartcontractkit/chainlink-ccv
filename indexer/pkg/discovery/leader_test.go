@@ -16,6 +16,7 @@ import (
 	"github.com/smartcontractkit/chainlink-ccv/indexer/testutil"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/sqlutil/pg"
+	"github.com/smartcontractkit/chainlink-common/pkg/utils/tests"
 )
 
 // fakeLocker gives the lock when free is true, and fails acquire when failAcquire is true.
@@ -73,15 +74,14 @@ func TestNewLeaderElector_RejectsHeartbeatNotLessThanLease(t *testing.T) {
 
 func TestLeaderElector_FollowerWhenLockIsHeld(t *testing.T) {
 	locker := &fakeLocker{} // not free
-	var elected atomic.Bool
-	e := newTestElector(t, locker, time.Second, 100*time.Millisecond, 20*time.Millisecond,
-		WithOnElected(func(context.Context) { elected.Store(true) }))
+	e := newTestElector(t, locker, time.Second, 100*time.Millisecond, 20*time.Millisecond)
 	e.Start(t.Context())
 	defer e.Close()
 
 	time.Sleep(200 * time.Millisecond)
 	require.False(t, e.IsLeader())
-	require.False(t, elected.Load())
+	_, electionCount, _ := e.LeaderContext()
+	require.Zero(t, electionCount, "a follower is never elected")
 	require.NoError(t, e.Ready(), "a follower is healthy")
 }
 
@@ -93,38 +93,33 @@ func TestLeaderElector_UnhealthyAfterRepeatedAcquireErrors(t *testing.T) {
 	e.Start(t.Context())
 	defer e.Close()
 
-	require.Eventually(t, func() bool { return e.Ready() != nil }, time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return e.Ready() != nil }, tests.WaitTimeout(t), 5*time.Millisecond)
 	require.ErrorContains(t, e.Ready(), "database down")
 
 	locker.failAcquire.Store(false)
-	require.Eventually(t, func() bool { return e.Ready() == nil }, time.Second, 5*time.Millisecond, "one success makes it healthy again")
+	require.Eventually(t, func() bool { return e.Ready() == nil }, tests.WaitTimeout(t), 5*time.Millisecond, "one success makes it healthy again")
 }
 
 func TestLeaderElector_DemotedOnHeartbeatErrorThenElectedAgain(t *testing.T) {
 	locker := &fakeLocker{}
 	locker.free.Store(true)
-	var elections atomic.Int32
-	callbackCtxs := make(chan context.Context, 10)
-	e := newTestElector(t, locker, time.Second, 20*time.Millisecond, 20*time.Millisecond,
-		WithOnElected(func(ctx context.Context) {
-			elections.Add(1)
-			callbackCtxs <- ctx
-		}))
+	e := newTestElector(t, locker, time.Second, 20*time.Millisecond, 20*time.Millisecond)
 	e.Start(t.Context())
 	defer e.Close()
 
-	require.Eventually(t, e.IsLeader, time.Second, 5*time.Millisecond)
-	leaderCtx, _, ok := e.LeaderContext()
+	require.Eventually(t, e.IsLeader, tests.WaitTimeout(t), 5*time.Millisecond)
+	leaderCtx, firstElection, ok := e.LeaderContext()
 	require.True(t, ok)
-	firstCallbackCtx := <-callbackCtxs
 
 	locker.failHeartbeat.Store(true)
-	require.Eventually(t, func() bool { return leaderCtx.Err() != nil }, time.Second, 5*time.Millisecond, "leader context must be cancelled on heartbeat failure")
-	require.Error(t, firstCallbackCtx.Err(), "callback context must be cancelled on demotion")
-	require.Eventually(t, func() bool { return locker.releases.Load() >= 1 }, time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool { return leaderCtx.Err() != nil }, tests.WaitTimeout(t), 5*time.Millisecond, "leader context must be cancelled on heartbeat failure")
+	require.Eventually(t, func() bool { return locker.releases.Load() >= 1 }, tests.WaitTimeout(t), 5*time.Millisecond)
 
 	locker.failHeartbeat.Store(false)
-	require.Eventually(t, func() bool { return elections.Load() >= 2 && e.IsLeader() }, time.Second, 5*time.Millisecond)
+	require.Eventually(t, func() bool {
+		_, electionCount, isLeader := e.LeaderContext()
+		return isLeader && electionCount > firstElection
+	}, tests.WaitTimeout(t), 5*time.Millisecond, "the replica must be elected again")
 }
 
 func TestLeaderElector_CloseReleasesLock(t *testing.T) {
@@ -132,7 +127,7 @@ func TestLeaderElector_CloseReleasesLock(t *testing.T) {
 	locker.free.Store(true)
 	e := newTestElector(t, locker, time.Second, 20*time.Millisecond, 20*time.Millisecond)
 	e.Start(t.Context())
-	require.Eventually(t, e.IsLeader, time.Second, 5*time.Millisecond)
+	require.Eventually(t, e.IsLeader, tests.WaitTimeout(t), 5*time.Millisecond)
 
 	e.Close()
 	require.False(t, e.IsLeader())
@@ -155,7 +150,7 @@ func TestLeaderElector_TwoReplicasOnOneDatabase(t *testing.T) {
 	t.Cleanup(a.Close)
 	t.Cleanup(b.Close)
 
-	require.Eventually(t, func() bool { return a.IsLeader() || b.IsLeader() }, 3*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return a.IsLeader() || b.IsLeader() }, tests.WaitTimeout(t), 10*time.Millisecond)
 	for range 10 {
 		require.False(t, a.IsLeader() && b.IsLeader(), "only one replica may be leader")
 		time.Sleep(50 * time.Millisecond)
@@ -166,5 +161,5 @@ func TestLeaderElector_TwoReplicasOnOneDatabase(t *testing.T) {
 		leader, follower = b, a
 	}
 	leader.Close()
-	require.Eventually(t, follower.IsLeader, 3*time.Second, 10*time.Millisecond, "follower must take over after the leader stops")
+	require.Eventually(t, follower.IsLeader, tests.WaitTimeout(t), 10*time.Millisecond, "follower must take over after the leader stops")
 }

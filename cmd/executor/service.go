@@ -4,7 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -77,6 +79,25 @@ func validateJobSpec(spec bootstrap.JobSpec) (*executorsvc.Configuration, error)
 	return executorConfig, nil
 }
 
+func parseSourceExecutorAddresses(config *executorsvc.Configuration) (map[protocol.ChainSelector]protocol.UnknownAddress, map[string]error) {
+	addresses := make(map[protocol.ChainSelector]protocol.UnknownAddress)
+	errs := make(map[string]error)
+	for strSel, address := range config.ExecutorAddressesBySourceChain() {
+		selector, err := strconv.ParseUint(strSel, 10, 64)
+		if err != nil {
+			errs[strSel] = err
+			continue
+		}
+		parsed, err := protocol.NewUnknownAddressFromHex(address)
+		if err != nil {
+			errs[strSel] = err
+			continue
+		}
+		addresses[protocol.ChainSelector(selector)] = parsed
+	}
+	return addresses, errs
+}
+
 // Validate implements [bootstrap.ServiceFactoryValidator].
 func (f *Factory) Validate(spec bootstrap.JobSpec) error {
 	_, err := validateJobSpec(spec)
@@ -128,11 +149,42 @@ func attachExecutorMonitoring(dr chainaccess.DestinationReader, ct chainaccess.C
 	}
 }
 
+type accessorsHealthReporter struct {
+	reporters map[protocol.ChainSelector]health.DegradedReporter
+}
+
+func (r accessorsHealthReporter) Name() string { return "executor.Accessors" }
+func (r accessorsHealthReporter) Ready() error { return nil }
+
+func (r accessorsHealthReporter) HealthReport() map[string]error {
+	report := make(map[string]error, len(r.reporters))
+	for selector, reporter := range r.reporters {
+		report[health.ChainComponent(selector)] = reporter.Degraded()
+	}
+	return report
+}
+
+func (r accessorsHealthReporter) Degraded() error {
+	errs := make([]error, 0, len(r.reporters))
+	for _, selector := range slices.Sorted(maps.Keys(r.reporters)) {
+		if err := r.reporters[selector].Degraded(); err != nil {
+			errs = append(errs, fmt.Errorf("%s: %w", health.ChainComponent(selector), err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func (f *Factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootstrap.ServiceDeps) error {
 	executorConfig, err := validateJobSpec(spec)
 	if err != nil {
 		return err
 	}
+
+	// Initialize accessors and leader election only for this executor's assigned destination chains.
+	assignedChainConfigs := maps.Clone(executorConfig.ChainConfiguration)
+	maps.DeleteFunc(assignedChainConfigs, func(_ string, chainConfig executorsvc.ChainConfiguration) bool {
+		return !slices.Contains(chainConfig.ExecutorPool, executorConfig.ExecutorID)
+	})
 
 	executorMonitoring, err := monitoring.InitMonitoring()
 	if err != nil {
@@ -158,6 +210,7 @@ func (f *Factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 	rmnReaders := make(map[protocol.ChainSelector]chainaccess.RMNCurseReader)
 	balanceReaders := make(map[protocol.ChainSelector]chainaccess.TransmitterBalanceReader)
 	chainInspectors := make(map[protocol.ChainSelector]chainaccess.ChainInspector)
+	degradedAccessors := make(map[protocol.ChainSelector]health.DegradedReporter)
 	enabledDestChains := make([]protocol.ChainSelector, 0)
 	// Skipped chains are reported on /health as degraded. The factory fails below when none is usable.
 	startupSkips := health.NewStartupSkips("executor.StartupSkips")
@@ -167,7 +220,7 @@ func (f *Factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 	// serialize away the shared startup budget.
 	var chainsMu sync.Mutex
 	var wg sync.WaitGroup
-	for strSel := range executorConfig.ChainConfiguration {
+	for strSel := range assignedChainConfigs {
 		selectorUint, err := strconv.ParseUint(strSel, 10, 64)
 		if err != nil {
 			f.lggr.Errorw("Invalid chain selector in configuration", "error", err, "chainSelector", strSel)
@@ -212,6 +265,9 @@ func (f *Factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 			if inspector, ok := accessor.(chainaccess.ChainInspector); ok {
 				chainInspectors[selector] = inspector
 			}
+			if reporter, ok := accessor.(health.DegradedReporter); ok {
+				degradedAccessors[selector] = reporter
+			}
 			enabledDestChains = append(enabledDestChains, selector)
 		})
 	}
@@ -237,7 +293,6 @@ func (f *Factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 
 	execPool := make(map[protocol.ChainSelector][]string)
 	execIntervals := make(map[protocol.ChainSelector]time.Duration)
-	defaultExecutorAddresses := make(map[protocol.ChainSelector]protocol.UnknownAddress)
 	balanceSelectors := make([]protocol.ChainSelector, 0, len(executorConfig.ChainConfiguration))
 
 	for strSel, chainConfig := range executorConfig.ChainConfiguration {
@@ -246,16 +301,21 @@ func (f *Factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 			f.lggr.Errorw("Invalid chain selector in configuration", "error", err, "chainSelector", strSel)
 			continue
 		}
-		sel := protocol.ChainSelector(selectorUint)
-		balanceSelectors = append(balanceSelectors, sel)
-		execPool[sel] = chainConfig.ExecutorPool
-		execIntervals[sel] = chainConfig.ExecutionInterval
-		defaultExecutorAddresses[sel], err = protocol.NewUnknownAddressFromHex(chainConfig.DefaultExecutorAddress)
-		if err != nil {
-			f.lggr.Errorw("Invalid default executor address in configuration", "error", err, "chainSelector", strSel)
-			startupSkips.Skip(fmt.Sprintf("DefaultExecutorAddress[%s]", strSel), err)
-			executorMonitoring.RecordChainHealthy(ctx, sel, false)
-			continue
+		if _, ok := assignedChainConfigs[strSel]; ok {
+			sel := protocol.ChainSelector(selectorUint)
+			balanceSelectors = append(balanceSelectors, sel)
+			execPool[sel] = chainConfig.ExecutorPool
+			execIntervals[sel] = chainConfig.ExecutionInterval
+		}
+	}
+
+	// Verifier results use source executor addresses independently of destination assignments.
+	defaultExecutorAddresses, sourceAddressErrs := parseSourceExecutorAddresses(executorConfig)
+	for strSel, err := range sourceAddressErrs {
+		f.lggr.Errorw("Invalid source executor address in configuration", "error", err, "chainSelector", strSel)
+		startupSkips.Skip(fmt.Sprintf("DefaultExecutorAddress[%s]", strSel), err)
+		if selector, parseErr := strconv.ParseUint(strSel, 10, 64); parseErr == nil {
+			executorMonitoring.RecordChainHealthy(ctx, protocol.ChainSelector(selector), false)
 		}
 	}
 
@@ -320,6 +380,9 @@ func (f *Factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 	healthManager := health.NewManager(f.lggr)
 	healthManager.Register(f.coordinator)
 	healthManager.Register(startupSkips)
+	if len(degradedAccessors) > 0 {
+		healthManager.Register(accessorsHealthReporter{reporters: degradedAccessors})
+	}
 	for _, reporter := range deps.HealthReporters {
 		healthManager.Register(reporter)
 	}

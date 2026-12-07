@@ -8,6 +8,13 @@
       "labels": []
     },
     {
+      "name": "aggregator_aggregation_queue_size",
+      "kind": "Int64Gauge",
+      "unit": "",
+      "description": "Pending and in-flight aggregation requests in the shared durable queue; every replica reports the same total, so aggregate with max",
+      "labels": []
+    },
+    {
       "name": "aggregator_aggregations_blocked_unexportable",
       "kind": "Int64Counter",
       "unit": "",
@@ -203,13 +210,6 @@
       "kind": "Int64Counter",
       "unit": "",
       "description": "Total number of panics recovered by background workers",
-      "labels": []
-    },
-    {
-      "name": "aggregator_pending_aggregations_channel_buffer",
-      "kind": "Int64UpDownCounter",
-      "unit": "",
-      "description": "Current size of the pending aggregations channel buffer",
       "labels": []
     },
     {
@@ -528,6 +528,86 @@
       "labels": []
     }
   ],
+  "executor_txm": [
+    {
+      "name": "executor_txm_discarded_transactions_total",
+      "kind": "Int64Counter",
+      "unit": "",
+      "description": "Transactions discarded after a deterministic first-broadcast gas rejection",
+      "labels": [
+        "chainID"
+      ]
+    },
+    {
+      "name": "txm_num_broadcasted_transactions",
+      "kind": "Int64Counter",
+      "unit": "",
+      "description": "",
+      "labels": []
+    },
+    {
+      "name": "txm_num_confirmed_transactions",
+      "kind": "Int64Counter",
+      "unit": "",
+      "description": "",
+      "labels": []
+    },
+    {
+      "name": "txm_num_nonce_gaps",
+      "kind": "Int64Counter",
+      "unit": "",
+      "description": "",
+      "labels": []
+    },
+    {
+      "name": "txm_reached_max_attempts",
+      "kind": "Int64Gauge",
+      "unit": "",
+      "description": "",
+      "labels": []
+    },
+    {
+      "name": "txm_rpc_nonce",
+      "kind": "Int64Gauge",
+      "unit": "",
+      "description": "",
+      "labels": []
+    },
+    {
+      "name": "txm_time_until_tx_confirmed",
+      "kind": "Float64Histogram",
+      "unit": "",
+      "description": "",
+      "buckets": [
+        0,
+        5,
+        10,
+        25,
+        50,
+        75,
+        100,
+        250,
+        500,
+        750,
+        1000,
+        2500,
+        5000,
+        7500,
+        10000
+      ],
+      "labels": []
+    },
+    {
+      "name": "txm_transaction_lifecycle_failure_total",
+      "kind": "Int64Counter",
+      "unit": "",
+      "description": "",
+      "labels": [
+        "chainID",
+        "stage"
+      ]
+    }
+  ],
   "health": [
     {
       "name": "health",
@@ -781,6 +861,15 @@
       ]
     },
     {
+      "name": "indexer_unavailable_verifier_retries_total",
+      "kind": "Int64Counter",
+      "unit": "",
+      "description": "Total number of message attempts that retry because a configured verifier has no started reader",
+      "labels": [
+        "verifier"
+      ]
+    },
+    {
       "name": "indexer_verification_record_channel_size",
       "kind": "Int64Gauge",
       "unit": "",
@@ -792,6 +881,22 @@
       "kind": "Int64Counter",
       "unit": "",
       "description": "Total number of verification records",
+      "labels": []
+    },
+    {
+      "name": "indexer_verifier_unavailable",
+      "kind": "Int64Gauge",
+      "unit": "",
+      "description": "1 when a configured verifier has no started reader on this replica, else 0",
+      "labels": [
+        "verifier"
+      ]
+    },
+    {
+      "name": "indexer_worker_queue_size",
+      "kind": "Int64Gauge",
+      "unit": "",
+      "description": "Number of PROCESSING messages that wait for verifications",
       "labels": []
     }
   ],

@@ -51,15 +51,23 @@ var curatedTXMBlockTimeByChainID = map[string]time.Duration{
 	"1":        12 * time.Second, // Ethereum mainnet
 	"11155111": 12 * time.Second, // Ethereum Sepolia
 	"17000":    12 * time.Second, // Ethereum Holesky
+	"560048":   12 * time.Second, // Ethereum Hoodi
 	"30":       30 * time.Second, // Rootstock (merge-mined)
+	"31":       30 * time.Second, // Rootstock testnet
 	"100":      5 * time.Second,  // Gnosis
 	"10200":    5 * time.Second,  // Gnosis Chiado
 	"109":      5 * time.Second,  // Shibarium
+	"157":      5 * time.Second,  // Shibarium Puppynet
 	"592":      12 * time.Second, // Astar (Substrate)
+	"81":       12 * time.Second, // Astar Shibuya (Substrate)
 	"964":      12 * time.Second, // Bittensor EVM (Substrate)
+	"945":      12 * time.Second, // Bittensor EVM testnet (Substrate)
 	"1116":     3 * time.Second,  // Core
+	"1114":     3 * time.Second,  // Core testnet2
 	"2020":     3 * time.Second,  // Ronin
+	"2021":     3 * time.Second,  // Ronin Saigon
 	"534352":   3 * time.Second,  // Scroll
+	"534351":   3 * time.Second,  // Scroll Sepolia
 }
 
 // ResolveTXMBlockTime resolves the block time a chain will run: the operator's explicit value when
@@ -89,10 +97,8 @@ var standaloneSettings = []standaloneSetting{
 	// The standalone database has no evm.heads schema: heads stay in memory, and a restart
 	// re-syncs from RPC where the node resumed from persisted heads (catch-up time, not correctness).
 	{"HeadTracker.PersistenceEnabled", false, func(c *evmtoml.Chain) **bool { return &c.HeadTracker.PersistenceEnabled }},
-	// Nothing standalone runs consumes these. The executor key is new, so funding is a runbook
-	// step with an external balance alert instead of the balance monitor.
+	// Nothing standalone runs consumes the log broadcaster; balance monitoring follows the node setting.
 	{"LogBroadcasterEnabled", false, func(c *evmtoml.Chain) **bool { return &c.LogBroadcasterEnabled }},
-	{"BalanceMonitor.Enabled", false, func(c *evmtoml.Chain) **bool { return &c.BalanceMonitor.Enabled }},
 	// Transactions go through TXM v2 alone, without forwarders or dual broadcast (see newTxmV2). The
 	// TXM starts only in NewContractTransmitter, so a source-only verifier never runs one.
 	{"Transactions.Enabled", true, func(c *evmtoml.Chain) **bool { return &c.Transactions.Enabled }},
@@ -195,10 +201,8 @@ func BuildChainlinkEVMTOML(info Info) (*evmtoml.EVMConfig, error) {
 	return tomlConfig, nil
 }
 
-// toChainlinkEVMNode deliberately maps only the subset owned by CCV: the endpoint
-// pair and the node's selection priority. chainlink-evm-only options such as
-// SendOnly and IsLoadBalancedRPC remain unset and therefore retain their upstream
-// behavior.
+// toChainlinkEVMNode deliberately maps only the subset owned by CCV: the endpoint pair, SendOnly,
+// and the node's selection priority. Other chainlink-evm-only options retain their upstream behavior.
 func toChainlinkEVMNode(info Info, index int, configured Node) (*evmtoml.Node, bool, error) {
 	httpURL := strings.TrimSpace(configured.HTTPUrl)
 	if httpURL == "" {
@@ -228,6 +232,9 @@ func toChainlinkEVMNode(info Info, index int, configured Node) (*evmtoml.Node, b
 		HTTPURL: parsedHTTP,
 		WSURL:   parsedWS,
 	}
+	if configured.SendOnly {
+		node.SendOnly = new(true)
+	}
 	// Zero means the operator set no priority, so leave Order nil and let chainlink-evm apply its
 	// own default. A non-zero value is passed straight through; the upstream validator rejects
 	// anything outside 1..100 when the config is built.
@@ -235,7 +242,7 @@ func toChainlinkEVMNode(info Info, index int, configured Node) (*evmtoml.Node, b
 		order := configured.Order
 		node.Order = &order
 	}
-	return node, parsedWS == nil, nil
+	return node, !configured.SendOnly && parsedWS == nil, nil
 }
 
 func nodeName(info Info, index int, configured Node) string {

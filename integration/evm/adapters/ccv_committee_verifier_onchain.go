@@ -10,6 +10,7 @@ import (
 
 	mcmstypes "github.com/smartcontractkit/mcms/types"
 
+	chainsel "github.com/smartcontractkit/chain-selectors"
 	"github.com/smartcontractkit/chainlink-ccip/chains/evm/deployment/v2_0_0/operations/committee_verifier"
 	cv "github.com/smartcontractkit/chainlink-ccip/chains/evm/gobindings/generated/v2_0_0/committee_verifier"
 	"github.com/smartcontractkit/chainlink-ccip/deployment/finality"
@@ -26,6 +27,10 @@ import (
 // for EVM chains. It is registered into the ccv adapter registry from init() so that
 // ccv/deployment changesets can call it chain-family-agnostically.
 type EVMCCVCommitteeVerifierOnchainAdapter struct{}
+
+// Three configs per write keep 15-signer updates below Tempo's 30M transaction gas cap.
+// Each chunk becomes a separate MCMS operation, not another call in one executeBatch transaction.
+const maxSignatureConfigsPerEVMCall = 3
 
 var _ ccvadapters.CommitteeVerifierOnchainAdapter = (*EVMCCVCommitteeVerifierOnchainAdapter)(nil)
 
@@ -85,6 +90,31 @@ func (a *EVMCCVCommitteeVerifierOnchainAdapter) ScanCommitteeStates(
 	return states, nil
 }
 
+// DeployedCommitteeVerifierChains lists EVM chains holding any CommitteeVerifier address ref,
+// regardless of qualifier or version, so scans do not depend on aggregator configs.
+func (a *EVMCCVCommitteeVerifierOnchainAdapter) DeployedCommitteeVerifierChains(ds datastore.DataStore) []uint64 {
+	if ds == nil {
+		return nil
+	}
+	refs := ds.Addresses().Filter(
+		datastore.AddressRefByType(datastore.ContractType(committee_verifier.ContractType)),
+	)
+	seen := make(map[uint64]struct{}, len(refs))
+	chains := make([]uint64, 0, len(refs))
+	for _, ref := range refs {
+		if _, exists := seen[ref.ChainSelector]; exists {
+			continue
+		}
+		family, err := chainsel.GetSelectorFamily(ref.ChainSelector)
+		if err != nil || family != chainsel.FamilyEVM {
+			continue
+		}
+		seen[ref.ChainSelector] = struct{}{}
+		chains = append(chains, ref.ChainSelector)
+	}
+	return chains
+}
+
 func (a *EVMCCVCommitteeVerifierOnchainAdapter) ApplySignatureConfigs(
 	_ context.Context,
 	env deployment.Environment,
@@ -108,11 +138,24 @@ func (a *EVMCCVCommitteeVerifierOnchainAdapter) ApplySignatureConfigs(
 		})
 	}
 
-	return writeCommitteeVerifier(env, destChainSelector, qualifier, committee_verifier.ApplySignatureConfigs,
-		committee_verifier.ApplySignatureConfigsArgs{
-			SourceChainSelectorsToRemove: change.RemovedSourceChainSelectors,
-			SignatureConfigs:             sigConfigs,
-		})
+	var batchOps []mcmstypes.BatchOperation
+	for start := 0; start < max(len(sigConfigs), 1); start += maxSignatureConfigsPerEVMCall {
+		end := min(start+maxSignatureConfigsPerEVMCall, len(sigConfigs))
+		removed := change.RemovedSourceChainSelectors
+		if start > 0 {
+			removed = nil
+		}
+		ops, err := writeCommitteeVerifier(env, destChainSelector, qualifier, committee_verifier.ApplySignatureConfigs,
+			committee_verifier.ApplySignatureConfigsArgs{
+				SourceChainSelectorsToRemove: removed,
+				SignatureConfigs:             sigConfigs[start:end],
+			})
+		if err != nil {
+			return nil, fmt.Errorf("signature config chunk %d on chain %d: %w", start/maxSignatureConfigsPerEVMCall+1, destChainSelector, err)
+		}
+		batchOps = append(batchOps, ops...)
+	}
+	return batchOps, nil
 }
 
 func (a *EVMCCVCommitteeVerifierOnchainAdapter) SetAllowedFinalityConfig(

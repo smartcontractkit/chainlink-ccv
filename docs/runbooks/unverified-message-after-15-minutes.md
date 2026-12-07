@@ -7,13 +7,50 @@ An external message-aware alert fires:
 > CCIP message `0xabc...def` has not been verified after 15 minutes.
 
 The verifier metrics deliberately do not include `message_id` labels. Before
-using this runbook, use Atlas, the indexer, logs, or the message trace viewer
-to resolve the message to its `verifier_id`, `source_chain_name`, and
+using this runbook, use the message's trace (step 0), Atlas, the indexer, or
+logs to resolve the message to its `verifier_id`, `source_chain_name`, and
 `dest_chain_name`. Set the matching Grafana dashboard variables.
 
 This runbook determines whether the message is blocked in the verifier, the
 responsible pipeline stage, and whether the problem affects one message, one
 lane, or shared infrastructure.
+
+## 0. Find the Stalled Stage and Committee Member
+
+Paste the message ID into the `CCIP 2.0 - Message Details` Grafana dashboard.
+It reads the message from the `ccip.messages_flat` table and loads its Jaeger
+trace. The trace ID is the first 32 hex characters of the message ID.
+
+- **Timing breakdown** splits the delay into send to finality, finality to
+  verified, and verified to first execution. A long finality stage points at
+  the source chain (step 3). A long verified-to-execution stage belongs to
+  [Runbook: Message Unexecuted After 15 Minutes](./unexecuted-message-after-15-minutes.md).
+- **Timestamps and latencies (T1..T6)** shows when each verifier's result
+  reached the aggregator (T3.x) and the indexer (T5.x).
+- In the **Trace** panel, group the spans by their `node_id` tag. For each
+  committee member, check when it discovered the message, when it signed, and
+  whether its `BatchWriteCommitteeVerifierNodeResult` calls to the aggregators
+  succeeded. The aggregators run aggregation each time a result arrives but
+  commit only at quorum, in the same second as the result that completes it.
+  The last successful write before the commit names the member that held the
+  message up.
+
+A trace exists only if the pipeline recorded one, so an empty panel is common.
+Fall back to the aggregate metrics in the steps below.
+
+A single slow or failing member delays a message only when the committee has
+no spare members left. Count every member that is late or failing, not only the
+last one. For example, message
+`0x0c0390009c6ce35578081acfc000340e33bdc69f2888c7fda41522fe1556cb20`
+(hyperliquid-mainnet to ethereum-mainnet) took 11 minutes to verify while
+finality, indexing, and execution took under 30 seconds together. 8 of 10
+members wrote their results within a minute. A 9th member signed on time, but
+each of its writes to both aggregators failed after 2 seconds with
+`rpc error: code = Canceled desc = context canceled`, and its 12th attempt,
+10.5 minutes later, completed the quorum. The 10th member's discovery lagged
+75 minutes, so it could not take the 9th member's place. Both are node operator
+issues: the write failures point at the member's path to the aggregators
+(step 7), and the discovery lag at its source reader (step 2).
 
 ## 1. Confirm Verifier Liveness
 
@@ -247,6 +284,12 @@ Hand off to indexer or executor triage. A `retry_scheduled` or
 `permanently_failed` outcome indicates a storage/publisher issue. A
 `batch_write_failed` reason indicates a batch-level problem affecting multiple
 messages.
+
+`ClassifyError` (`verifier/pkg/monitoring/metrics.go`) has no case for
+`context canceled`, so an aggregator write that fails that way counts as
+`error_class="unknown"`, or as `aggregator_unavailable` once the writer's
+circuit breaker opens. Read `unknown` storage-write failures as possible
+aggregator connectivity problems and confirm with the member's trace or logs.
 
 ## 8. Determine Incident Scope
 

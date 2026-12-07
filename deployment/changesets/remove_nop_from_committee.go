@@ -20,9 +20,12 @@ type RemoveNOPFromCommitteeInput struct {
 	// CommitteeQualifier identifies the committee the NOP is leaving.
 	CommitteeQualifier string
 	// SourceChainSelectors are the source chains for which the NOP's signer should be removed.
-	// The changeset automatically updates every destination chain that has this committee
-	// verifier deployed — callers do not enumerate dest chains.
+	// All deployed verifiers are updated unless a destination scope is supplied.
 	SourceChainSelectors []uint64
+	// DestChainSelectors limits updates to these destination chains. Empty selects every deployed verifier.
+	DestChainSelectors []uint64
+	// ExcludeDestChainSelectors omits destinations from DestChainSelectors or the full discovered set.
+	ExcludeDestChainSelectors []uint64
 	// NOPAlias is the node alias used to look up the NOP's signing address in JD.
 	NOPAlias string
 	// NewThreshold is the desired threshold after the NOP is removed. Zero keeps the current threshold.
@@ -54,9 +57,9 @@ type RemoveNOPOffchainInput struct {
 
 // RemoveNOPFromCommittee is step-1 of a coupled onchain-first two-entry product.
 //
-// It fetches the NOP's signing address from JD, then for every destination chain that has
-// this committee verifier deployed (discovered automatically from the registry) it reads the
-// current onchain committee state and submits an applySignatureConfigs call that removes the
+// It fetches the NOP's signing address from JD, then for each in-scope destination chain
+// (all deployed verifiers by default) reads the current onchain committee state and submits
+// an applySignatureConfigs call that removes the
 // signer from each of the specified source chain configs. The aggregator config regen is
 // deferred to RemoveNOPOffchain (step-2), which runs after the timelock executes via the CLD
 // post-proposal hook.
@@ -66,7 +69,10 @@ type RemoveNOPOffchainInput struct {
 // them harmlessly until step-2 updates the offchain config.
 func RemoveNOPFromCommittee() deployment.ChangeSetV2[RemoveNOPFromCommitteeInput] {
 	validate := func(e deployment.Environment, cfg RemoveNOPFromCommitteeInput) error {
-		return validateStep1NOP(e, cfg.CommitteeQualifier, cfg.NOPAlias, cfg.SourceChainSelectors)
+		if err := validateStep1NOP(e, cfg.CommitteeQualifier, cfg.NOPAlias, cfg.SourceChainSelectors); err != nil {
+			return err
+		}
+		return validateRemoveNOPDestinations(e.DataStore, cfg.DestChainSelectors, cfg.ExcludeDestChainSelectors)
 	}
 
 	apply := func(e deployment.Environment, cfg RemoveNOPFromCommitteeInput) (deployment.ChangesetOutput, error) {
@@ -75,8 +81,9 @@ func RemoveNOPFromCommittee() deployment.ChangeSetV2[RemoveNOPFromCommitteeInput
 			return deployment.ChangesetOutput{}, err
 		}
 		writes := committeeWrites{mcms: cfg.MCMS}
+		scope := destinationChainScope{included: cfg.DestChainSelectors, excluded: cfg.ExcludeDestChainSelectors}
 		if err := applySignerChangesOnchain(e, cfg.CommitteeQualifier, cfg.NOPAlias, signerFamily,
-			cfg.SourceChainSelectors, cfg.NewThreshold, buildRemoveSignerChange, &writes); err != nil {
+			cfg.SourceChainSelectors, scope, cfg.NewThreshold, buildRemoveSignerChange, &writes); err != nil {
 			return deployment.ChangesetOutput{}, err
 		}
 		return writes.output(e)
@@ -162,21 +169,16 @@ func RemoveNOPOffchain() deployment.ChangeSetV2[RemoveNOPOffchainInput] {
 			return deployment.ChangesetOutput{}, fmt.Errorf("no dest chains found for committee %q", cfg.CommitteeQualifier)
 		}
 
-		committee, err := buildAggregatorCommittee(e, cfg.CommitteeQualifier, committeeChains, nil)
+		committee, states, err := buildAggregatorCommittee(e, cfg.CommitteeQualifier, committeeChains, nil)
 		if err != nil {
 			return deployment.ChangesetOutput{}, fmt.Errorf("failed to build aggregator config: %w", err)
 		}
 
-		outputDS := datastore.NewMemoryDataStore()
-		if e.DataStore != nil {
-			if err := outputDS.Merge(e.DataStore); err != nil {
-				return deployment.ChangesetOutput{}, fmt.Errorf("failed to merge datastore: %w", err)
-			}
-		}
-		for _, svcID := range cfg.ServiceIdentifiers {
-			if err := ccvdeployment.SaveAggregatorConfig(outputDS, svcID, committee); err != nil {
-				return deployment.ChangesetOutput{}, fmt.Errorf("failed to save aggregator config for %q: %w", svcID, err)
-			}
+		// The post-removal reads are the current signer set: publish them with the config so a
+		// removed NOP leaves the inventory in the same run instead of after another scan.
+		outputDS, err := saveAggregatorRun(e, cfg.ServiceIdentifiers, committee, cfg.CommitteeQualifier, committeeChains, states)
+		if err != nil {
+			return deployment.ChangesetOutput{}, err
 		}
 
 		if err := revokeVerifierJobsForNOP(e, cfg.NOPAlias, cfg.CommitteeQualifier, outputDS); err != nil {
@@ -254,6 +256,27 @@ func revokeVerifierJobsForNOP(
 		return fmt.Errorf("failed to clean up jobs for NOP %q: %w", nopAlias, err)
 	}
 
+	return nil
+}
+
+func validateRemoveNOPDestinations(ds datastore.DataStore, included, excluded []uint64) error {
+	if len(included) == 0 && len(excluded) == 0 {
+		return nil
+	}
+	if ds == nil {
+		return fmt.Errorf("datastore is required to validate destination chains")
+	}
+	for _, selectors := range [][]uint64{included, excluded} {
+		for _, sel := range selectors {
+			refs := ds.Addresses().Filter(
+				datastore.AddressRefByType(datastore.ContractType("CommitteeVerifier")),
+				datastore.AddressRefByChainSelector(sel),
+			)
+			if len(refs) == 0 {
+				return fmt.Errorf("dest chain %d has no CommitteeVerifier in the datastore", sel)
+			}
+		}
+	}
 	return nil
 }
 

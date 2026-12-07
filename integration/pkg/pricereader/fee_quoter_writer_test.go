@@ -22,14 +22,16 @@ import (
 	"github.com/smartcontractkit/chainlink-ccv/protocol"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	commontypes "github.com/smartcontractkit/chainlink-common/pkg/types"
+	"github.com/smartcontractkit/chainlink-evm/pkg/assets"
 	"github.com/smartcontractkit/chainlink-evm/pkg/txmgr"
+	"github.com/smartcontractkit/chainlink-framework/chains/fees"
 )
 
 func TestEVMFeeQuoterWriterLogsTheUpdates(t *testing.T) {
 	lggr, logs := logger.TestObserved(t, zapcore.InfoLevel)
 	env := pricereadertest.New(t)
 	fq := common.HexToAddress("0xfee")
-	writer := NewEVMFeeQuoterWriter(lggr, env.Client, fq)
+	writer := newTestWriter(t, lggr, env.Client, fq)
 
 	_, err := writer.UpdatePrices(context.Background(),
 		[]protocol.FeeTokenPriceUpdate{{
@@ -66,10 +68,10 @@ func TestEVMFeeQuoterWriterLogsTheUpdates(t *testing.T) {
 	require.Equal(t, packed, gas.UsdPerUnitGas)
 }
 
-func TestEVMFeeQuoterWriterAcceptsAnEmptyUpdate(t *testing.T) {
-	writer := NewEVMFeeQuoterWriter(logger.Test(t), nil, common.Address{})
+func TestEVMFeeQuoterWriterErrorsOnEmptyUpdate(t *testing.T) {
+	writer := newTestWriter(t, logger.Test(t), nil, common.Address{})
 	txID, err := writer.UpdatePrices(context.Background(), nil, nil)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "no token and gas price updates to be made")
 	require.Empty(t, txID)
 }
 
@@ -86,7 +88,7 @@ func (c *countingClient) BatchCallContext(ctx context.Context, b []rpc.BatchElem
 
 func TestTokenDecimalsReadsDecimalsFromTheTokens(t *testing.T) {
 	env := pricereadertest.New(t)
-	writer := NewEVMFeeQuoterWriter(logger.Test(t), env.Client, common.Address{})
+	writer := newTestWriter(t, logger.Test(t), env.Client, common.Address{})
 
 	got, err := writer.tokenDecimals(context.Background(), []common.Address{env.USDC, env.Link})
 	require.NoError(t, err)
@@ -96,7 +98,7 @@ func TestTokenDecimalsReadsDecimalsFromTheTokens(t *testing.T) {
 func TestTokenDecimalsReadsTokensInOneBatchWithoutDuplicates(t *testing.T) {
 	env := pricereadertest.New(t)
 	client := &countingClient{batchClient: env.Client}
-	writer := NewEVMFeeQuoterWriter(logger.Test(t), client, common.Address{})
+	writer := newTestWriter(t, logger.Test(t), client, common.Address{})
 
 	got, err := writer.tokenDecimals(context.Background(), []common.Address{env.USDC, env.Link, env.USDC})
 	require.NoError(t, err)
@@ -107,7 +109,7 @@ func TestTokenDecimalsReadsTokensInOneBatchWithoutDuplicates(t *testing.T) {
 func TestTokenDecimalsCachesDecimals(t *testing.T) {
 	env := pricereadertest.New(t)
 	client := &countingClient{batchClient: env.Client}
-	writer := NewEVMFeeQuoterWriter(logger.Test(t), client, common.Address{})
+	writer := newTestWriter(t, logger.Test(t), client, common.Address{})
 
 	_, err := writer.tokenDecimals(context.Background(), []common.Address{env.USDC})
 	require.NoError(t, err)
@@ -129,7 +131,7 @@ func TestTokenDecimalsUsesTheSharedCache(t *testing.T) {
 	client := &countingClient{batchClient: env.Client}
 	cache := NewTokenMetadataCache()
 	cache.setDecimals(env.USDC, 6)
-	writer := NewEVMFeeQuoterWriter(logger.Test(t), client, common.Address{}, WithTokenCache(cache))
+	writer := newTestWriter(t, logger.Test(t), client, common.Address{}, WithTokenCache(cache))
 
 	got, err := writer.tokenDecimals(context.Background(), []common.Address{env.USDC})
 	require.NoError(t, err)
@@ -146,7 +148,7 @@ func TestTokenDecimalsUsesTheSharedCache(t *testing.T) {
 func TestReaderFillsTheSymbolOfATokenTheWriterCachedDecimalsFor(t *testing.T) {
 	env := pricereadertest.New(t)
 	cache := NewTokenMetadataCache()
-	writer := NewEVMFeeQuoterWriter(logger.Test(t), env.Client, common.Address{}, WithTokenCache(cache))
+	writer := newTestWriter(t, logger.Test(t), env.Client, common.Address{}, WithTokenCache(cache))
 	reader, err := NewEVMFeeQuoterReader(env.FeeQuoter, env.Client, nil, WithReaderTokenCache(cache))
 	require.NoError(t, err)
 
@@ -161,8 +163,8 @@ func TestReaderFillsTheSymbolOfATokenTheWriterCachedDecimalsFor(t *testing.T) {
 	require.NoError(t, err)
 
 	require.ElementsMatch(t, []protocol.FeeToken{
-		{Address: env.Link.Bytes(), Symbol: "LINK"},
-		{Address: env.USDC.Bytes(), Symbol: "USDC"},
+		{Address: env.Link.Bytes(), Symbol: "LINK", Decimals: 18},
+		{Address: env.USDC.Bytes(), Symbol: "USDC", Decimals: 6},
 	}, state.FeeTokens)
 	usdc := state.FeeTokenPrices[protocol.UnknownAddress(env.USDC.Bytes()).String()]
 	require.Equal(t, big.NewInt(1e18), usdc.Price.ToInt(), "the cached decimals must be used")
@@ -189,14 +191,14 @@ func TestReaderFillsTheSymbolOfATokenTheWriterCachedDecimalsFor(t *testing.T) {
 }
 
 func TestTokenDecimalsWithoutTokensDoesNotNeedAClient(t *testing.T) {
-	writer := NewEVMFeeQuoterWriter(logger.Test(t), nil, common.Address{})
+	writer := newTestWriter(t, logger.Test(t), nil, common.Address{})
 	got, err := writer.tokenDecimals(context.Background(), nil)
 	require.NoError(t, err)
 	require.Empty(t, got)
 }
 
 func TestTokenDecimalsWithoutAClientFails(t *testing.T) {
-	writer := NewEVMFeeQuoterWriter(logger.Test(t), nil, common.Address{})
+	writer := newTestWriter(t, logger.Test(t), nil, common.Address{})
 	_, err := writer.tokenDecimals(context.Background(), []common.Address{common.HexToAddress("0x1")})
 	require.ErrorContains(t, err, "no client")
 }
@@ -204,7 +206,7 @@ func TestTokenDecimalsWithoutAClientFails(t *testing.T) {
 func TestTokenDecimalsOmitsAnAddressThatIsNotAToken(t *testing.T) {
 	lggr, logs := logger.TestObserved(t, zapcore.WarnLevel)
 	env := pricereadertest.New(t)
-	writer := NewEVMFeeQuoterWriter(lggr, env.Client, common.Address{})
+	writer := newTestWriter(t, lggr, env.Client, common.Address{})
 	notToken := common.HexToAddress("0xdead")
 
 	got, err := writer.tokenDecimals(context.Background(), []common.Address{notToken, env.USDC})
@@ -225,7 +227,7 @@ func (failingClient) BatchCallContext(context.Context, []rpc.BatchElem) error {
 func TestTokenDecimalsLogsInsteadOfFailingWhenTheBatchFails(t *testing.T) {
 	lggr, logs := logger.TestObserved(t, zapcore.WarnLevel)
 	env := pricereadertest.New(t)
-	writer := NewEVMFeeQuoterWriter(lggr, failingClient{env.Client}, common.Address{})
+	writer := newTestWriter(t, lggr, failingClient{env.Client}, common.Address{})
 
 	got, err := writer.tokenDecimals(context.Background(), []common.Address{env.USDC})
 	require.NoError(t, err)
@@ -235,7 +237,7 @@ func TestTokenDecimalsLogsInsteadOfFailingWhenTheBatchFails(t *testing.T) {
 
 func TestWithDecimalsDropsTokensWithoutDecimals(t *testing.T) {
 	known, unknown := common.HexToAddress("0x1"), common.HexToAddress("0x2")
-	writer := NewEVMFeeQuoterWriter(logger.Test(t), nil, common.Address{})
+	writer := newTestWriter(t, logger.Test(t), nil, common.Address{})
 	in := []protocol.FeeTokenPriceUpdate{{Address: known.Bytes()}, {Address: unknown.Bytes()}}
 	got := writer.withDecimals(in, map[common.Address]uint8{known: 18})
 	require.Equal(t, in[:1], got)
@@ -432,9 +434,19 @@ func (f fakeKeys) GetNextAddress(_ context.Context, addrs ...common.Address) (co
 	return addrs[0], nil
 }
 
+// testNativeDecimals is the native token decimals of the writers the tests build, as on most chains.
+const testNativeDecimals = 18
+
+func newTestWriter(t *testing.T, lggr logger.Logger, client batchClient, address common.Address, opts ...WriterOption) *EVMFeeQuoterWriter {
+	t.Helper()
+	writer, err := NewEVMFeeQuoterWriter(lggr, client, address, testNativeDecimals, opts...)
+	require.NoError(t, err)
+	return writer
+}
+
 func newTxmWriter(t *testing.T, client batchClient, txm *fakeTxm, keys fakeKeys, from, fq common.Address) *EVMFeeQuoterWriter {
 	t.Helper()
-	return NewEVMFeeQuoterWriter(logger.Test(t), client, fq, WithTxm(txm, keys, []common.Address{from}))
+	return newTestWriter(t, logger.Test(t), client, fq, WithTxm(txm, keys, []common.Address{from}))
 }
 
 func TestEVMFeeQuoterWriterSendsUpdatePricesThroughTheTxm(t *testing.T) {
@@ -465,7 +477,7 @@ func TestEVMFeeQuoterWriterSendsUpdatePricesThroughTheTxm(t *testing.T) {
 	require.Equal(t, txID, *req.IdempotencyKey, "the returned ID must be the key the tx can be looked up by")
 	require.Equal(t, from, req.FromAddress)
 	require.Equal(t, fq, req.ToAddress)
-	require.EqualValues(t, updatePricesBaseGas+3*updatePricesGasPerUpdate, req.FeeLimit)
+	require.EqualValues(t, defaultUpdatePricesBaseGas+3*defaultUpdatePricesGasPerUpdate, req.FeeLimit)
 
 	args, err := feeQuoterABI.Methods["updatePrices"].Inputs.Unpack(req.EncodedPayload[4:])
 	require.NoError(t, err)
@@ -482,11 +494,11 @@ func TestEVMFeeQuoterWriterSendsUpdatePricesThroughTheTxm(t *testing.T) {
 	require.EqualValues(t, 2, unpacked.DAFee.ToInt().Int64())
 }
 
-func TestEVMFeeQuoterWriterSendsNothingForAnEmptyUpdate(t *testing.T) {
+func TestEVMFeeQuoterWriterErrorsForAnEmptyUpdate(t *testing.T) {
 	txm := &fakeTxm{}
 	writer := newTxmWriter(t, nil, txm, fakeKeys{}, common.HexToAddress("0x01"), common.HexToAddress("0xfee"))
 	_, err := writer.UpdatePrices(t.Context(), nil, nil)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "no token and gas price updates to be made")
 	require.Empty(t, txm.requests)
 }
 
@@ -499,7 +511,41 @@ func TestEVMFeeQuoterWriterSendsAGasOnlyUpdateWithoutAClient(t *testing.T) {
 	}})
 	require.NoError(t, err)
 	require.Len(t, txm.requests, 1)
-	require.EqualValues(t, updatePricesBaseGas+updatePricesGasPerUpdate, txm.requests[0].FeeLimit)
+	require.EqualValues(t, defaultUpdatePricesBaseGas+defaultUpdatePricesGasPerUpdate, txm.requests[0].FeeLimit)
+}
+
+func TestEVMFeeQuoterWriterUsesTheConfiguredUpdatePricesGas(t *testing.T) {
+	gasUpdate := []protocol.GasTokenPriceUpdate{{
+		ChainSelector: 1,
+		USDGasPrice:   protocol.USDGasPrice{ExecutionFee: (*protocol.USDPerGasUnit)(big.NewInt(3))},
+	}}
+	tests := []struct {
+		name            string
+		base, perUpdate uint64
+		want            uint64
+	}{
+		{"both overridden", 200_000, 70_000, 270_000},
+		{"zero keeps defaults", 0, 0, defaultUpdatePricesBaseGas + defaultUpdatePricesGasPerUpdate},
+		{"only base overridden", 300_000, 0, 300_000 + defaultUpdatePricesGasPerUpdate},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gasPrice := big.NewInt(10)
+			est := &fakeEstimator{cost: gasPrice}
+			txm := &fakeTxm{}
+			writer := newTestWriter(t, logger.Test(t), nil, common.HexToAddress("0xfee"), WithTxm(txm, fakeKeys{}, []common.Address{common.HexToAddress("0x01")}), WithFeeEstimator(est, testPriceMax))
+			WithUpdatePricesGas(tt.base, tt.perUpdate)(writer)
+			_, err := writer.UpdatePrices(t.Context(), nil, gasUpdate)
+			require.NoError(t, err)
+			require.Len(t, txm.requests, 1)
+			require.EqualValues(t, tt.want, txm.requests[0].FeeLimit)
+			estimates, err := writer.EstimateUpdateCost(t.Context(), nil, gasUpdate)
+			require.NoError(t, err)
+			unscaledEstimate := new(big.Int).Mul(big.NewInt(int64(tt.want)), est.cost)
+			scaledEstimate := new(big.Int).Mul(unscaledEstimate, pow10(MaxNativeTokenDecimals-uint(testNativeDecimals)))
+			require.EqualValues(t, estimates, scaledEstimate)
+		})
+	}
 }
 
 func TestEVMFeeQuoterWriterReturnsTxmAndKeyErrors(t *testing.T) {
@@ -524,7 +570,7 @@ func TestEVMFeeQuoterWriterSkipsTokensWithoutDecimals(t *testing.T) {
 	env := pricereadertest.New(t)
 	txm := &fakeTxm{}
 	notToken := common.HexToAddress("0xdead")
-	writer := NewEVMFeeQuoterWriter(lggr, env.Client, common.HexToAddress("0xfee"),
+	writer := newTestWriter(t, lggr, env.Client, common.HexToAddress("0xfee"),
 		WithTxm(txm, fakeKeys{}, []common.Address{common.HexToAddress("0x01")}))
 
 	_, err := writer.UpdatePrices(t.Context(),
@@ -547,7 +593,7 @@ func TestEVMFeeQuoterWriterSkipsTokensWithoutDecimals(t *testing.T) {
 	require.Len(t, got.TokenPriceUpdates, 1)
 	require.Equal(t, env.USDC, got.TokenPriceUpdates[0].SourceToken)
 	require.Len(t, got.GasPriceUpdates, 1)
-	require.EqualValues(t, updatePricesBaseGas+2*updatePricesGasPerUpdate, txm.requests[0].FeeLimit)
+	require.EqualValues(t, defaultUpdatePricesBaseGas+2*defaultUpdatePricesGasPerUpdate, txm.requests[0].FeeLimit)
 }
 
 func TestEVMFeeQuoterWriterSendsNothingWhenNoUpdateHasDecimals(t *testing.T) {
@@ -556,7 +602,7 @@ func TestEVMFeeQuoterWriterSendsNothingWhenNoUpdateHasDecimals(t *testing.T) {
 	writer := newTxmWriter(t, env.Client, txm, fakeKeys{}, common.HexToAddress("0x01"), common.HexToAddress("0xfee"))
 	_, err := writer.UpdatePrices(t.Context(),
 		[]protocol.FeeTokenPriceUpdate{{Address: common.HexToAddress("0xdead").Bytes(), Price: (*protocol.USDPerWholeToken)(big.NewInt(1))}}, nil)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "no gas price updates, and unable to get all token decimals")
 	require.Empty(t, txm.requests)
 }
 
@@ -583,15 +629,15 @@ func gasOnlyUpdate() []protocol.GasTokenPriceUpdate {
 	}}
 }
 
-func TestEVMFeeQuoterWriterReturnsAnEmptyIDWhenNothingIsSent(t *testing.T) {
+func TestEVMFeeQuoterWriterReturnsErrorWhenNoValuesToUpdate(t *testing.T) {
 	txm := &fakeTxm{}
 	writer := newTxmWriter(t, nil, txm, fakeKeys{}, common.HexToAddress("0x01"), common.HexToAddress("0xfee"))
 	txID, err := writer.UpdatePrices(t.Context(), nil, nil)
-	require.NoError(t, err)
+	require.ErrorContains(t, err, "no token and gas price updates to be made")
 	require.Empty(t, txID)
 	require.Empty(t, txm.requests)
 
-	logOnly := NewEVMFeeQuoterWriter(logger.Test(t), nil, common.HexToAddress("0xfee"))
+	logOnly := newTestWriter(t, logger.Test(t), nil, common.HexToAddress("0xfee"))
 	txID, err = logOnly.UpdatePrices(t.Context(), nil, gasOnlyUpdate())
 	require.NoError(t, err)
 	require.Empty(t, txID, "a writer without a TXM sends no transaction, so it has no ID")
@@ -643,9 +689,190 @@ func TestEVMFeeQuoterWriterGetTransactionStatusReturnsTxmErrors(t *testing.T) {
 }
 
 func TestEVMFeeQuoterWriterGetTransactionStatusWithoutATxmFails(t *testing.T) {
-	writer := NewEVMFeeQuoterWriter(logger.Test(t), nil, common.HexToAddress("0xfee"))
+	writer := newTestWriter(t, logger.Test(t), nil, common.HexToAddress("0xfee"))
 
 	status, err := writer.GetTransactionStatus(t.Context(), "id")
 	require.Error(t, err)
 	require.Equal(t, commontypes.Unknown, status)
+}
+
+type fakeEstimator struct {
+	cost        *big.Int
+	err         error
+	calls       int
+	feeLimit    uint64
+	maxFeePrice *assets.Wei
+	from        common.Address
+	to          common.Address
+	calldata    []byte
+}
+
+// GetMaxCost fails on a nil maxFeePrice, as the production estimators do: they compare prices against it
+// without a nil check and panic once fee data is available.
+func (f *fakeEstimator) GetMaxCost(_ context.Context, _ assets.Eth, calldata []byte, feeLimit uint64, maxFeePrice *assets.Wei, from, to *common.Address, _ ...fees.Opt) (*big.Int, error) {
+	f.calls++
+	if maxFeePrice == nil {
+		return nil, errors.New("fakeEstimator: nil maxFeePrice")
+	}
+	if f.err != nil {
+		return nil, f.err
+	}
+	cost := new(big.Int).Mul(f.cost, big.NewInt(int64(feeLimit)))
+	f.calldata, f.feeLimit, f.maxFeePrice, f.from, f.to = calldata, feeLimit, maxFeePrice, *from, *to
+	return cost, f.err
+}
+
+// testPriceMax gives each sender a distinct, non-nil cap, so a test can tell which sender's cap was passed.
+func testPriceMax(sender common.Address) *assets.Wei {
+	return assets.NewWeiI(1_000_000)
+}
+
+func TestEVMFeeQuoterWriterEstimatesThePriceUpdateCostWithoutSending(t *testing.T) {
+	txm := &fakeTxm{}
+	gasPrice := big.NewInt(10)
+	est := &fakeEstimator{cost: gasPrice}
+	from, fq := common.HexToAddress("0x01"), common.HexToAddress("0xfee")
+	writer := newTestWriter(t, logger.Test(t), nil, fq, WithTxm(txm, fakeKeys{}, []common.Address{from}), WithFeeEstimator(est, testPriceMax))
+	gasLimit := uint64(defaultUpdatePricesBaseGas + defaultUpdatePricesGasPerUpdate)
+
+	cost, err := writer.EstimateUpdateCost(t.Context(), nil, gasOnlyUpdate())
+
+	require.NoError(t, err)
+	// 18 native decimals by default, so the wei cost is multiplied by 1e18 to reach 1e36 precision.
+	wei := new(big.Int).Mul(gasPrice, big.NewInt(int64(gasLimit)))
+	requireSameInt(t, new(big.Int).Mul(wei, pow10(18)), cost)
+	require.Empty(t, txm.requests, "an estimate must not send a transaction")
+	require.Equal(t, gasLimit, est.feeLimit)
+	require.NotNil(t, est.maxFeePrice, "the estimator needs the sender's fee cap, not nil")
+	require.Zero(t, testPriceMax(from).ToInt().Cmp(est.maxFeePrice.ToInt()))
+	require.Equal(t, from, est.from)
+	require.Equal(t, fq, est.to)
+	require.NotEmpty(t, est.calldata)
+}
+
+func TestEVMFeeQuoterWriterEstimatesTheSameCalldataItSends(t *testing.T) {
+	txm := &fakeTxm{}
+	est := &fakeEstimator{cost: big.NewInt(1)}
+	from, fq := common.HexToAddress("0x01"), common.HexToAddress("0xfee")
+	writer := newTestWriter(t, logger.Test(t), nil, fq, WithTxm(txm, fakeKeys{}, []common.Address{from}), WithFeeEstimator(est, testPriceMax))
+
+	_, err := writer.EstimateUpdateCost(t.Context(), nil, gasOnlyUpdate())
+	require.NoError(t, err)
+	estimated := est.calldata
+	_, err = writer.UpdatePrices(t.Context(), nil, gasOnlyUpdate())
+	require.NoError(t, err)
+
+	require.Len(t, txm.requests, 1)
+	require.Equal(t, txm.requests[0].EncodedPayload, estimated)
+	require.Equal(t, txm.requests[0].FeeLimit, est.feeLimit)
+}
+
+func TestEVMFeeQuoterWriterEstimateErrorsForAnEmptyUpdate(t *testing.T) {
+	est := &fakeEstimator{cost: big.NewInt(1)}
+	writer := newTestWriter(t, logger.Test(t), nil, common.HexToAddress("0xfee"),
+		WithTxm(&fakeTxm{}, fakeKeys{}, []common.Address{common.HexToAddress("0x01")}), WithFeeEstimator(est, testPriceMax))
+
+	_, err := writer.EstimateUpdateCost(t.Context(), nil, nil)
+
+	require.ErrorContains(t, err, "no token and gas price updates to be made")
+}
+
+func TestEVMFeeQuoterWriterEstimateReturnsTheEstimatorError(t *testing.T) {
+	est := &fakeEstimator{err: errors.New("rpc down")}
+	writer := newTestWriter(t, logger.Test(t), nil, common.HexToAddress("0xfee"),
+		WithTxm(&fakeTxm{}, fakeKeys{}, []common.Address{common.HexToAddress("0x01")}), WithFeeEstimator(est, testPriceMax))
+
+	cost, err := writer.EstimateUpdateCost(t.Context(), nil, gasOnlyUpdate())
+
+	require.ErrorContains(t, err, "rpc down")
+	require.Nil(t, cost)
+}
+
+func TestEVMFeeQuoterWriterEstimateFailsWithoutAnEstimatorOrASender(t *testing.T) {
+	fq := common.HexToAddress("0xfee")
+	noEstimator := newTestWriter(t, logger.Test(t), nil, fq, WithTxm(&fakeTxm{}, fakeKeys{}, []common.Address{common.HexToAddress("0x01")}))
+	_, err := noEstimator.EstimateUpdateCost(t.Context(), nil, gasOnlyUpdate())
+	require.ErrorContains(t, err, "no fee estimator")
+
+	noSender := newTestWriter(t, logger.Test(t), nil, fq, WithFeeEstimator(&fakeEstimator{cost: big.NewInt(1)}, testPriceMax))
+	_, err = noSender.EstimateUpdateCost(t.Context(), nil, gasOnlyUpdate())
+	require.ErrorContains(t, err, "no sender address")
+}
+
+func TestEVMFeeQuoterWriterSendStillSucceedsWhenTheEstimateFails(t *testing.T) {
+	txm := &fakeTxm{}
+	est := &fakeEstimator{err: errors.New("rpc down")}
+	writer := newTestWriter(t, logger.Test(t), nil, common.HexToAddress("0xfee"),
+		WithTxm(txm, fakeKeys{}, []common.Address{common.HexToAddress("0x01")}), WithFeeEstimator(est, testPriceMax))
+
+	txID, err := writer.UpdatePrices(t.Context(), nil, gasOnlyUpdate())
+
+	require.NoError(t, err)
+	require.NotEmpty(t, txID)
+	require.Len(t, txm.requests, 1)
+}
+
+func TestEVMFeeQuoterWriterEstimateScalesTheCostByTheNativeDecimals(t *testing.T) {
+	from, fq := common.HexToAddress("0x01"), common.HexToAddress("0xfee")
+	gasLimit := big.NewInt(defaultUpdatePricesBaseGas + defaultUpdatePricesGasPerUpdate)
+	for _, decimals := range []uint8{0, 8, 18, 36} {
+		est := &fakeEstimator{cost: big.NewInt(7)}
+		writer, err := NewEVMFeeQuoterWriter(logger.Test(t), nil, fq, decimals,
+			WithTxm(&fakeTxm{}, fakeKeys{}, []common.Address{from}), WithFeeEstimator(est, testPriceMax))
+		require.NoError(t, err, "decimals %d", decimals)
+
+		cost, err := writer.EstimateUpdateCost(t.Context(), nil, gasOnlyUpdate())
+
+		require.NoError(t, err, "decimals %d", decimals)
+		smallest := new(big.Int).Mul(big.NewInt(7), gasLimit)
+		requireSameInt(t, new(big.Int).Mul(smallest, pow10(uint(36-decimals))), cost)
+	}
+}
+
+func TestNewEVMFeeQuoterWriterRejectsTooManyNativeDecimals(t *testing.T) {
+	writer, err := NewEVMFeeQuoterWriter(logger.Test(t), nil, common.HexToAddress("0xfee"), MaxNativeTokenDecimals+1)
+
+	require.ErrorContains(t, err, "native token decimals")
+	require.Nil(t, writer)
+
+	writer, err = NewEVMFeeQuoterWriter(logger.Test(t), nil, common.HexToAddress("0xfee"), MaxNativeTokenDecimals)
+	require.NoError(t, err)
+	require.NotNil(t, writer)
+}
+
+func TestEVMFeeQuoterWriterEstimatePassesTheSendersFeeCap(t *testing.T) {
+	from, fq := common.HexToAddress("0x01"), common.HexToAddress("0xfee")
+	est := &fakeEstimator{cost: big.NewInt(1)}
+	writer := newTestWriter(t, logger.Test(t), nil, fq,
+		WithTxm(&fakeTxm{}, fakeKeys{}, []common.Address{from}), WithFeeEstimator(est, testPriceMax))
+
+	_, err := writer.EstimateUpdateCost(t.Context(), nil, gasOnlyUpdate())
+
+	require.NoError(t, err)
+	require.Equal(t, from, est.from)
+	require.Zero(t, testPriceMax(from).ToInt().Cmp(est.maxFeePrice.ToInt()), "cap of the sender")
+}
+
+func TestEVMFeeQuoterWriterEstimateFailsWithoutAFeeCapAndNeverPassesNil(t *testing.T) {
+	from, fq := common.HexToAddress("0x01"), common.HexToAddress("0xfee")
+	noCapFunc := &fakeEstimator{cost: big.NewInt(1)}
+	writer := newTestWriter(t, logger.Test(t), nil, fq,
+		WithTxm(&fakeTxm{}, fakeKeys{}, []common.Address{from}), WithFeeEstimator(noCapFunc, nil))
+
+	cost, err := writer.EstimateUpdateCost(t.Context(), nil, gasOnlyUpdate())
+
+	require.ErrorContains(t, err, "no max fee price")
+	require.Nil(t, cost)
+	require.Zero(t, noCapFunc.calls, "a nil cap must be rejected before the estimator can panic on it")
+
+	nilCap := &fakeEstimator{cost: big.NewInt(1)}
+	writer = newTestWriter(t, logger.Test(t), nil, fq,
+		WithTxm(&fakeTxm{}, fakeKeys{}, []common.Address{from}),
+		WithFeeEstimator(nilCap, func(common.Address) *assets.Wei { return nil }))
+
+	cost, err = writer.EstimateUpdateCost(t.Context(), nil, gasOnlyUpdate())
+
+	require.ErrorContains(t, err, "no max fee price")
+	require.Nil(t, cost)
+	require.Zero(t, nilCap.calls)
 }

@@ -54,6 +54,9 @@ func executorDocInstance() any {
 	c := &executor.Configuration{
 		IndexerAddress: []string{"http://indexer-1:8080", "http://indexer-2:8080"},
 		ExecutorID:     "executor-1",
+		SourceExecutorAddresses: map[string]string{
+			"2": "0x0000000000000000000000000000000000000000000000000000000000000002",
+		},
 		ChainConfiguration: map[string]executor.ChainConfiguration{
 			"1": {
 				DestinationChainConfig: chainaccess.DestinationChainConfig{
@@ -225,6 +228,7 @@ func indexerConfigInstance() any {
 		Pool: indexer.PoolConfig{
 			ConcurrentWorkers:  100,
 			WorkerTimeout:      30,
+			PollInterval:       1000,
 			HydrationBatchSize: 100,
 		},
 		Verifiers: []indexer.VerifierConfig{
@@ -381,6 +385,12 @@ func evmConfig() evm.Config {
 						HTTPUrl: "http://rpc-url.com",
 						WSUrl:   "ws://rpc-url.com",
 						Order:   1,
+					},
+					{
+						Name:     "send-only-1",
+						HTTPUrl:  "http://send-only-rpc-url.com",
+						SendOnly: true,
+						Order:    100,
 					},
 				},
 				FinalityDepth:                0,
