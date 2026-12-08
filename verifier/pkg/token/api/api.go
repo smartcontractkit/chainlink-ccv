@@ -16,6 +16,7 @@ func NewHTTPAPI(
 	storage protocol.VerifierResultsAPI,
 	healthReporters []protocol.HealthReporter,
 	monitoring verifier.Monitoring,
+	applicationReady func() bool,
 ) (*gin.Engine, *health.Manager) {
 	router := gin.New()
 	router.Use(middleware.GinLogger(lggr))
@@ -25,7 +26,16 @@ func NewHTTPAPI(
 	for _, hr := range healthReporters {
 		healthManager.Register(hr)
 	}
-	health.RegisterOn(healthManager, router)
+	status := health.NewHealthStatus(healthManager)
+	router.GET("/health/live", status.HandleLiveness)
+	router.GET("/health", status.HandleReadiness)
+	router.GET("/health/ready", func(c *gin.Context) {
+		response := health.ReadinessResponse{Status: health.NotReady, Services: []health.ServicesHealth{}}
+		if applicationReady() {
+			response.Status = health.Ready
+		}
+		c.JSON(response.StatusCode(), response)
+	})
 
 	v1Group := router.Group("/v1")
 	// Apply metrics middleware only to v1 endpoints

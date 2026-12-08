@@ -74,6 +74,9 @@ const (
 
 // ServiceDeps are the dependencies passed to the services started by the bootstrapper.
 type ServiceDeps struct {
+	// ApplicationReady reads the application lifecycle state for the readiness probe.
+	ApplicationReady func() bool
+
 	// Logger is a logger that can be used by the service.
 	Logger logger.Logger
 
@@ -509,8 +512,9 @@ func (b *Bootstrapper) startWithJDLifecycle(ctx context.Context) error {
 	// Surface the operator-provided monitoring config to the service. Only the JD path populates this;
 	// static-TOML mode (startWithAppConfig) loads no bootstrap config and leaves it nil.
 	deps := ServiceDeps{
-		Logger:   b.lggr,
-		Keystore: keyStore,
+		ApplicationReady: b.applicationReady.Load,
+		Logger:           b.lggr,
+		Keystore:         keyStore,
 	}
 	// The service's /health reports degraded while JD has not taken this node's chain configs.
 	var nodeSync *lifecycle.HookStatus
@@ -681,7 +685,11 @@ func (b *Bootstrapper) startLocalService(ctx context.Context, keyStore keystore.
 	}()
 
 	js := JobSpec{Name: "local", AppConfig: string(appCfg)}
-	if err := b.fac.Start(ctx, js, ServiceDeps{Logger: b.lggr, Keystore: keyStore, Registry: b.accCloser}); err != nil {
+	deps := ServiceDeps{
+		Logger: b.lggr, Keystore: keyStore, Registry: b.accCloser,
+		ApplicationReady: b.applicationReady.Load,
+	}
+	if err := b.fac.Start(ctx, js, deps); err != nil {
 		if stopErr := b.fac.Stop(ctx); stopErr != nil {
 			b.lggr.Warnw("stop factory after failed startLocal", "error", stopErr)
 		}
