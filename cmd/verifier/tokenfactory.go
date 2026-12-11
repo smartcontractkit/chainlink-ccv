@@ -316,7 +316,9 @@ func (tvf *tokenVerifierFactory) Start(ctx context.Context, spec bootstrap.JobSp
 		healthReporters = append(healthReporters, coordinator)
 	}
 	healthReporters = append(healthReporters, startupSkips)
-	ginRouter, healthManager := tokenapi.NewHTTPAPI(tvf.lggr, storage.NewCCVReader(postgresStorage), healthReporters, verifierMonitoring)
+	ginRouter, healthManager := tokenapi.NewHTTPAPI(
+		tvf.lggr, storage.NewCCVReader(postgresStorage), healthReporters, verifierMonitoring, deps.ApplicationReady,
+	)
 	verifierMonitoring.RecordServiceStarted(ctx)
 
 	recorder, err := health.NewMetricsRecorder(tvf.lggr, healthManager)
