@@ -57,7 +57,7 @@ Drop evidence is separate from archives. It is retained for 30 days since its la
 
    With one matching owner/job the CLI infers and prints the owner. Multiple owners require an explicit `--verifier-id` from the reported list. Multiple failed jobs for that owner/message require `--job-id <UUID>`. An explicit wrong owner fails; it never falls back. `--retry-duration` defaults to 1h and must be positive.
 4. The running queue normally picks up the restored pending job within about 30 seconds. A matching active job or concurrent restore causes a safe error with the archive intact. A repeat after a successful restore reports that no matching failed archive row remains. Selection, removal and insertion share a transaction.
-5. Confirm that the specific message ID reaches the aggregator/indexer. Queue admission or `storage_write/succeeded` metrics alone cannot identify the message. Failed archive rows left by earlier attempts are not reconciled against later attestations.
+5. Confirm that the specific message ID reaches the aggregator/indexer. Queue admission or `storage_write/succeeded` metrics alone cannot identify the message. The `CCIP 2.0 - Message Details` Grafana dashboard shows it per message: the T3.x and T5.x columns of **Timestamps and latencies (T1..T6)** are each verifier's aggregator attestation and indexer ingestion times. Failed archive rows left by earlier attempts are not reconciled against later attestations.
 
 See the [job-queue command reference](../../cli/jobqueue/README.md) and [policy hook guidance](../../verifier/docs/policy_hook.md).
 

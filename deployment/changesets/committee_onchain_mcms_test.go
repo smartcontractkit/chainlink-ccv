@@ -147,6 +147,65 @@ func TestCommitteeOnchainChangesets_MCMS_BuildsProposalFromAdapterBatchOps(t *te
 	}
 }
 
+func TestRemoveNOPFromCommittee_DeduplicatesDestinationDiscovery(t *testing.T) {
+	selectors := []uint64{chainsel.TEST_90000001.Selector}
+	states := twoSignerStates(selectors, 1)
+	states[selectors[0]][0].SignatureConfigs[0].Signers = []string{"0xA1", "0xA2", "0xA3"}
+	stub := &stubOnchainAdapter{states: states, timelockOwned: ownedBy(selectors)}
+	registerNOPChangesetAdapters(stub)
+	adapters.GetAggregatorRegistry().Register(chainsel.FamilyCanton, &stubAggregatorAdapter{deployedChains: selectors})
+
+	out, err := RemoveNOPFromCommittee().Apply(newCommitteeOnchainApplyEnv(t, selectors), RemoveNOPFromCommitteeInput{
+		CommitteeQualifier: testQualifier, SourceChainSelectors: []uint64{chainsel.TEST_90000003.Selector},
+		NOPAlias: testNOPAlias,
+		MCMS:     &mcmsutil.Input{Description: "remove NOP", TimelockAction: mcmstypes.TimelockActionSchedule},
+	})
+	require.NoError(t, err)
+	require.Len(t, stub.applied, 1)
+	require.Len(t, out.MCMSTimelockProposals, 1)
+	require.Len(t, out.MCMSTimelockProposals[0].Operations, 1)
+}
+
+func TestRemoveNOPFromCommittee_ScopesDestinationWrites(t *testing.T) {
+	selA := chainsel.TEST_90000001.Selector
+	selB := chainsel.TEST_90000002.Selector
+	selC := chainsel.TEST_90000003.Selector
+	selectors := []uint64{selA, selB, selC}
+	tests := []struct {
+		name     string
+		included []uint64
+		excluded []uint64
+		want     []uint64
+	}{
+		{name: "allowlist", included: []uint64{selB}, want: []uint64{selB}},
+		{name: "exclusions", excluded: []uint64{selA, selC}, want: []uint64{selB}},
+		{name: "combined", included: []uint64{selA, selB}, excluded: []uint64{selB}, want: []uint64{selA}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			states := twoSignerStates(selectors, 1)
+			for _, sel := range selectors {
+				states[sel][0].SignatureConfigs[0].Signers = []string{"0xA1", "0xA2", "0xA3"}
+			}
+			stub := &stubOnchainAdapter{states: states, timelockOwned: ownedBy(selectors)}
+			registerNOPChangesetAdapters(stub)
+
+			out, err := RemoveNOPFromCommittee().Apply(newCommitteeOnchainApplyEnv(t, selectors), RemoveNOPFromCommitteeInput{
+				CommitteeQualifier: testQualifier, SourceChainSelectors: []uint64{selC}, NOPAlias: testNOPAlias,
+				DestChainSelectors: tt.included, ExcludeDestChainSelectors: tt.excluded,
+				MCMS: &mcmsutil.Input{Description: "remove NOP", TimelockAction: mcmstypes.TimelockActionSchedule},
+			})
+			require.NoError(t, err)
+			require.Len(t, stub.applied, len(tt.want))
+			require.Len(t, out.MCMSTimelockProposals, 1)
+			require.Len(t, out.MCMSTimelockProposals[0].Operations, len(tt.want))
+			for i, op := range out.MCMSTimelockProposals[0].Operations {
+				require.Equal(t, mcmstypes.ChainSelector(tt.want[i]), op.ChainSelector)
+			}
+		})
+	}
+}
+
 func TestCommitteeOnchainChangesets_DeployerKey_NoProposal(t *testing.T) {
 	selectors := []uint64{chainsel.TEST_90000001.Selector}
 	inputs := map[string]*mcmsutil.Input{"without MCMS": nil, "with MCMS": {Description: "unused when writes execute directly"}}

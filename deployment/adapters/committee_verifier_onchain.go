@@ -36,7 +36,8 @@ type CommitteeVerifierOnchainAdapter interface {
 	ScanCommitteeStates(ctx context.Context, env deployment.Environment, chainSelector uint64) ([]*CommitteeState, error)
 
 	// ApplySignatureConfigs applies the given change to the CommitteeVerifier at
-	// destChainSelector for the given committee qualifier.
+	// destChainSelector for the given committee qualifier. Implementations may split
+	// the change into multiple batch operations to respect transaction gas caps.
 	ApplySignatureConfigs(
 		ctx context.Context,
 		env deployment.Environment,

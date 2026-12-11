@@ -109,6 +109,11 @@ type verifierEVMConfig struct {
 // allChains in log_poller_source_reader_chains turns the LogPoller reader on for every chain.
 const allChains = "*"
 
+// txConfirmTimeoutEnvVar overrides the default 30s tx confirmation timeout with a Go duration.
+const txConfirmTimeoutEnvVar = "EVM_TX_CONFIRM_TIMEOUT"
+
+const txConfirmTimeoutDefault = 30 * time.Second
+
 func (c verifierEVMConfig) logPollerOn() bool { return len(c.LogPollerSourceReaderChains) > 0 }
 
 // EVMDBName is the EVM accessor's own database, created on the verifier's DB server when the LogPoller is on.
@@ -356,8 +361,15 @@ func registerTokenAdapters() {
 
 // NewCLDFProviderFactory returns a CLDF provider factory for EVM blockchains.
 func NewCLDFProviderFactory() func(context.Context, *blockchain.Input) (cldf_chain.BlockChain, uint64, error) {
-	defaultTxTimeout := 30 * time.Second
 	return func(ctx context.Context, b *blockchain.Input) (cldf_chain.BlockChain, uint64, error) {
+		txTimeout := txConfirmTimeoutDefault
+		if v := os.Getenv(txConfirmTimeoutEnvVar); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				return nil, 0, fmt.Errorf("parse %s=%q: %w", txConfirmTimeoutEnvVar, v, err)
+			}
+			txTimeout = d
+		}
 		chainID := b.Out.ChainID
 		rpcWSURL := b.Out.Nodes[0].ExternalWSUrl
 		rpcHTTPURL := b.Out.Nodes[0].ExternalHTTPUrl
@@ -370,9 +382,9 @@ func NewCLDFProviderFactory() func(context.Context, *blockchain.Input) (cldf_cha
 		var confirmer cldf_evm_provider.ConfirmFunctor
 		switch b.Type {
 		case blockchain.TypeAnvil:
-			confirmer = cldf_evm_provider.ConfirmFuncGeth(defaultTxTimeout, cldf_evm_provider.WithTickInterval(5*time.Millisecond))
+			confirmer = cldf_evm_provider.ConfirmFuncGeth(txTimeout, cldf_evm_provider.WithTickInterval(5*time.Millisecond))
 		case blockchain.TypeGeth:
-			confirmer = cldf_evm_provider.ConfirmFuncGeth(defaultTxTimeout)
+			confirmer = cldf_evm_provider.ConfirmFuncGeth(txTimeout)
 		default:
 			return nil, 0, fmt.Errorf("EVM blockchain type %s is not supported", b.Type)
 		}
