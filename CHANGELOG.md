@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.24.2](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.24.1...v0.24.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **ccip:** CCIP-15133 log event msg is published ([#1667](https://github.com/smartcontractkit/chainlink-ccv/issues/1667)) ([5c887df](https://github.com/smartcontractkit/chainlink-ccv/commit/5c887dfd07a532ec2984c1ebe15b9a004971c405))
+
 ## [0.24.1](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.24.0...v0.24.1) (2026-12-11)
 
 
