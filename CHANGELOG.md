@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.24.1](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.24.0...v0.24.1) (2026-12-11)
+
+
+### Bug Fixes
+
+* **deps:** downgrade github.com/prometheus/common to v0.74.0 and exclude retracted tag ([#1653](https://github.com/smartcontractkit/chainlink-ccv/issues/1653)) ([81508e0](https://github.com/smartcontractkit/chainlink-ccv/commit/81508e03e96d63091b01bcff369550268761240c))
+* **executor:** add not_default_executor reason for skip ([#1665](https://github.com/smartcontractkit/chainlink-ccv/issues/1665)) ([f019bd3](https://github.com/smartcontractkit/chainlink-ccv/commit/f019bd3483868d942ed81a2bfd76ca7990b3b44f))
+
 ## [0.24.0](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.23.0...v0.24.0) (2026-11-30)
 
 
