@@ -244,7 +244,7 @@ func (cle *ChainlinkExecutor) HandleMessage(ctx context.Context, message protoco
 		return false, nil
 	}
 
-	verifierResults, verifierQuorum, err := cle.getVerifierResultsAndQuorum(ctx, message, messageID)
+	verifierResults, verifierQuorum, noResultsReason, err := cle.getVerifierResultsAndQuorum(ctx, message, messageID)
 	if err != nil {
 		cle.lggr.Warnw("delaying execution due to failed request for verifier results and quorum", protocol.LogKeyMessageID, messageID)
 		metrics.IncrementMessageFailure(ctx, monitoring.MessageTransitionStageExecution, true, monitoring.MessageFailureClassVerificationDataRead)
@@ -252,7 +252,7 @@ func (cle *ChainlinkExecutor) HandleMessage(ctx context.Context, message protoco
 	}
 	if len(verifierResults) == 0 {
 		noResultsErr := fmt.Errorf("delaying execution due to no verifier results %s", messageID.String())
-		metrics.IncrementMessageTransition(ctx, monitoring.MessageTransitionStageExecution, monitoring.MessageTransitionOutcomeSkipped, monitoring.MessageTransitionReasonNoVerifierResults)
+		metrics.IncrementMessageTransition(ctx, monitoring.MessageTransitionStageExecution, monitoring.MessageTransitionOutcomeSkipped, noResultsReason)
 		return true, noResultsErr
 	}
 
@@ -374,20 +374,23 @@ func (cle *ChainlinkExecutor) HandleMessage(ctx context.Context, message protoco
 	return false, nil
 }
 
-func (cle *ChainlinkExecutor) getVerifierResultsAndQuorum(ctx context.Context, message protocol.Message, messageID protocol.Bytes32) ([]protocol.VerifierResult, protocol.CCVAddressInfo, error) {
+func (cle *ChainlinkExecutor) getVerifierResultsAndQuorum(ctx context.Context, message protocol.Message, messageID protocol.Bytes32) (ccvData []protocol.VerifierResult, ccvInfo protocol.CCVAddressInfo, noResultsReason string, err error) {
 	destinationChain, sourceSelector := message.DestChainSelector, message.SourceChainSelector
 
 	// Fetch CCV data from the indexer and CCV info from the destination reader concurrently.
 	g, errGroupCtx := errgroup.WithContext(ctx)
-	ccvData := make([]protocol.VerifierResult, 0)
+	ccvData = make([]protocol.VerifierResult, 0)
+	noResultsReason = monitoring.MessageTransitionReasonNoVerifierResults
 	g.Go(func() error {
 		res, err := cle.verifierResultsReader.GetVerifierResults(errGroupCtx, messageID)
 		if err != nil {
 			return fmt.Errorf("failed to get Verifier Results for message %s: %w", messageID.String(), err)
 		}
 
+		mismatchedExecutors := 0
 		for _, r := range res {
 			if !r.MessageExecutorAddress.Equal(cle.defaultExecutorAddress[sourceSelector]) {
+				mismatchedExecutors++
 				cle.lggr.Warnw("Verifier Result did not specify our executor",
 					"verifierResult", r,
 					"defaultExecutorAddress", cle.defaultExecutorAddress[sourceSelector].String(),
@@ -412,10 +415,12 @@ func (cle *ChainlinkExecutor) getVerifierResultsAndQuorum(ctx context.Context, m
 			}
 			ccvData = append(ccvData, r)
 		}
+		if len(res) > 0 && mismatchedExecutors == len(res) {
+			noResultsReason = monitoring.MessageTransitionReasonNotDefaultExecutor
+		}
 		return nil
 	})
 
-	var ccvInfo protocol.CCVAddressInfo
 	g.Go(func() error {
 		res, err := cle.destinationReaders[destinationChain].GetCCVSForMessage(
 			errGroupCtx,
@@ -429,9 +434,9 @@ func (cle *ChainlinkExecutor) getVerifierResultsAndQuorum(ctx context.Context, m
 	})
 
 	if err := g.Wait(); err != nil {
-		return ccvData, ccvInfo, err
+		return ccvData, ccvInfo, noResultsReason, err
 	}
-	return ccvData, ccvInfo, nil
+	return ccvData, ccvInfo, noResultsReason, nil
 }
 
 func (cle *ChainlinkExecutor) metricsForMessage(message protocol.Message) monitoring.MetricLabeler {
