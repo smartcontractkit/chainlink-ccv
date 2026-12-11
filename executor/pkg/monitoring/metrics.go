@@ -40,6 +40,7 @@ const (
 	MessageTransitionReasonCurseStateUnknown  = "curse_state_unknown"
 	MessageTransitionReasonAlreadyExecuted    = "already_executed"
 	MessageTransitionReasonNoVerifierResults  = "no_verifier_results"
+	MessageTransitionReasonNotDefaultExecutor = "not_default_executor"
 	MessageTransitionReasonQuorumNotMet       = "quorum_not_met"
 	MessageTransitionReasonPollerNotReady     = "poller_not_ready"
 	MessageTransitionReasonReaderUnhealthy    = "reader_unhealthy"

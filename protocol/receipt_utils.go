@@ -5,13 +5,7 @@ import (
 )
 
 // ReceiptStructure represents the parsed structure of receipts from an OnRamp event.
-// Receipt structure from OnRamp.sol _getReceipts():
-// - Array size: ccvs.length + tokenAmounts.length + 1
-// - CCVs: indices [0 .. ccvs.length-1]
-// - Executor: index [length-1] (always last)
-// - Token: index [length-2] (second-to-last, if tokenAmounts.length > 0)
-// Example with 2 CCVs, 1 token: [CCV0, CCV1, Token, Executor]
-// Example with 2 CCVs, 0 tokens: [CCV0, CCV1, Executor].
+// Receipts are ordered as CCVs, tokens, executor, then network fee.
 type ReceiptStructure struct {
 	CCVReceipts     []ReceiptWithBlob
 	TokenReceipts   []ReceiptWithBlob
@@ -50,7 +44,7 @@ func ParseReceiptStructure(receipts []ReceiptWithBlob, numCCVBlobs, numTokenTran
 		result.CCVAddresses = append(result.CCVAddresses, receipts[i].Issuer)
 	}
 
-	// Extract executor receipt (always last at index length-2)
+	// Extract executor receipt (at index length-2)
 	result.ExecutorReceipt = receipts[len(receipts)-2]
 	result.ExecutorAddress = result.ExecutorReceipt.Issuer
 

@@ -114,8 +114,9 @@ max by (node_id) (
 )
 ```
 
-Growing pending work or an oldest pending age above 15 minutes indicates a
-scheduling or worker-capacity problem. High in-flight work with a stable queue
+Growing pending work or an oldest pending age above 15 minutes can indicate a
+scheduling or worker-capacity problem, but also includes messages retried after
+an executor-address mismatch (step 4). High in-flight work with a stable queue
 indicates slow or blocked execution attempts. A backlog isolated to one node
 indicates a local executor issue; the same pattern across pool members suggests
 a lane or shared dependency issue.
@@ -140,6 +141,7 @@ sum by (node_id, outcome, reason) (
 | `skipped/already_executed` | Another executor already completed execution. | Confirm destination-chain execution state; the alert may be stale. |
 | `skipped/honest_attempt_exists` | Another honest executor or third party already attempted execution. | Confirm destination-chain execution state and attempt outcome. |
 | `skipped/no_verifier_results` | Required verifier results are not available yet. | Return to verifier/indexer triage. |
+| `skipped/not_default_executor` | Results were returned, but all specified an executor other than this pool's configured default. | Inspect the message's executor address. `Client.NO_EXECUTION_ADDRESS` (`0xeba517d200000000000000000000000000000000`) opts out of automatic execution; otherwise check the designated executor and pool configuration. |
 | `skipped/poller_not_ready` | Destination execution-attempt poller is not ready. | Investigate the destination reader. |
 | `succeeded` | The executor transmitted the report successfully. | Confirm destination-chain state; then close or hand off the alert. |
 
@@ -175,7 +177,7 @@ sum by (node_id, reason) (
 | `honest_attempt_check_failed` | Destination attempt checker failed. |
 | `message_encoding_failed` or `transmitter_rejected` | Terminal report construction or transmitter failure. |
 | `transmission_failed` | Destination transmission failed and will retry. |
-| `data_not_ready` | Fast retry while prerequisite data or state becomes available. |
+| `data_not_ready` | Fast retry while prerequisite data or state becomes available; also accompanies `not_default_executor`, including opted-out messages. |
 | `execution_contended` | Retry after transmission contention, using the executor-pool stagger. |
 
 ## 6. Check Destination Reader Failures

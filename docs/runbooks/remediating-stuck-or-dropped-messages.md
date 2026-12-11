@@ -8,6 +8,15 @@ When the [admin console](../verifier/admin-console.md) is deployed, it is the pr
 
 ## 1. Pick the Lever
 
+Before recovery, check for `execution/skipped/not_default_executor`: verifier
+results were returned but all named an executor other than the pool's default.
+Inspect the message's executor address. `Client.NO_EXECUTION_ADDRESS`
+(`0xeba517d200000000000000000000000000000000`) means the sender opted out of
+automatic execution; verifier replay, rescheduling, and indexer backfill will not
+change that. Otherwise investigate the designated executor and pool configuration.
+The executor can continue to schedule `data_not_ready` retries and show the
+message as pending even in this case.
+
 | Problem | Recovery |
 | --- | --- |
 | Failed archived verification, valid saved source payload | `ccv job-queue reschedule --queue task-verifier`; verification and policy run again. |

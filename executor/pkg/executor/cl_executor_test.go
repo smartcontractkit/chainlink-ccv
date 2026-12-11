@@ -296,6 +296,7 @@ func Test_ChainlinkExecutor_HandleMessage_VerifierResults(t *testing.T) {
 		expectedRetry        bool
 		expectedError        bool
 		expectedNoResultsErr bool
+		expectedReason       string
 	}{
 		{
 			name: "valid verifier results - should continue",
@@ -319,6 +320,7 @@ func Test_ChainlinkExecutor_HandleMessage_VerifierResults(t *testing.T) {
 			expectedRetry:        true,
 			expectedError:        true,
 			expectedNoResultsErr: true,
+			expectedReason:       monitoring.MessageTransitionReasonNoVerifierResults,
 		},
 		{
 			name: "verifier results filtered out due to executor address mismatch - should retry with error",
@@ -329,6 +331,7 @@ func Test_ChainlinkExecutor_HandleMessage_VerifierResults(t *testing.T) {
 			expectedRetry:        true,
 			expectedError:        true,
 			expectedNoResultsErr: true,
+			expectedReason:       monitoring.MessageTransitionReasonNotDefaultExecutor,
 		},
 		{
 			name: "verifier results filtered out due to message ID mismatch - should retry with error",
@@ -340,6 +343,19 @@ func Test_ChainlinkExecutor_HandleMessage_VerifierResults(t *testing.T) {
 			expectedRetry:        true,
 			expectedError:        true,
 			expectedNoResultsErr: true,
+			expectedReason:       monitoring.MessageTransitionReasonNoVerifierResults,
+		},
+		{
+			name: "mixed executor and message ID mismatches",
+			verifierResults: []protocol.VerifierResult{
+				{MessageExecutorAddress: address1},
+				{MessageExecutorAddress: address2},
+			},
+			differentMessage:     true,
+			expectedRetry:        true,
+			expectedError:        true,
+			expectedNoResultsErr: true,
+			expectedReason:       monitoring.MessageTransitionReasonNoVerifierResults,
 		},
 		{
 			name: "impossible receiver verifier quorum - should skip",
@@ -383,7 +399,7 @@ func Test_ChainlinkExecutor_HandleMessage_VerifierResults(t *testing.T) {
 					result.MessageID = messageID
 					result.Message = msg
 					if tc.differentMessage {
-						result.Message = generateFakeMessage(1, 2, 2, nil, address2)
+						result.Message = generateFakeMessage(1, 2, 2, nil, result.MessageExecutorAddress)
 						result.MessageID = result.Message.MustMessageID()
 						require.NotEqual(t, messageID, result.MessageID)
 						require.NoError(t, result.ValidateFieldsConsistent())
@@ -412,6 +428,11 @@ func Test_ChainlinkExecutor_HandleMessage_VerifierResults(t *testing.T) {
 			}
 			if tc.differentMessage {
 				ct[1].AssertNotCalled(t, "ConvertAndWriteMessageToChain", mock.Anything, mock.Anything)
+			}
+			if tc.expectedReason != "" {
+				_, _, reason, err := executor.getVerifierResultsAndQuorum(context.Background(), msg, messageID)
+				require.NoError(t, err)
+				assert.Equal(t, tc.expectedReason, reason)
 			}
 		})
 	}
