@@ -111,6 +111,36 @@ sum by (state) (
 )
 ```
 
+A single member in `finality_blocked` is a node problem. Most of a committee in `finality_blocked`
+is a committee incident, and no amount of message-level triage will find its cause. Scope it before
+going further:
+
+```promql
+# Which source chains have disabled members, and how many.
+count by (source_chain_name) (
+  verifier_source_reader_state{ccip_env="$ccip_env", state="finality_blocked"} == 1
+)
+```
+
+```promql
+# Disabled versus running members for the lane under investigation.
+count by (state) (
+  verifier_source_reader_state{
+    ccip_env="$ccip_env",
+    verifier_id=~"$verifier_id",
+    source_chain_name=~"$source_chain_name",
+    state=~"finality_blocked|running"
+  } == 1
+)
+```
+
+One source chain disabled across every destination, with other chains healthy, means the lane is
+blocked rather than one message. Unless enough members remain to reach quorum, nothing from that
+chain can be verified, and recovery is per member: see
+[4. Recover a Source Range](./remediating-stuck-or-dropped-messages.md#recover-a-source-range).
+Expect the first per-message alert to lag such a condition by up to its threshold; do not wait for
+it to repeat for every message before scoping the chain.
+
 If the state is `running`, continue to step 3. This state is refreshed after a
 successful source-reader poll; it is not itself a process-liveness signal. A
 stopped verifier emits no replacement state and its last sample eventually
@@ -139,11 +169,36 @@ database in the EVM secrets file for a standalone verifier), then the source RPC
 
 If the state is `disabled`, verify configuration or deliberate operational
 disablements. `finality_blocked` means a finality violation was detected and the
-reader was disabled; it will not clear by waiting for more confirmations. Follow
-[Detect and scope the range](./remediating-stuck-or-dropped-messages.md#detect-and-scope-the-range)
-to investigate the violation and plan recovery. After a restart a disabled chain's
-reader is not started, so use metric history, logs, and persisted chain status if
-the current series is absent.
+reader was disabled; it will not clear by waiting for more confirmations, and it
+survives a restart as a disabled chain status.
+
+Recovery differs by reader type, so establish it before choosing a procedure. The
+reader names its checker at startup:
+
+```text
+"Using header-based finality violation checker"   # RPC source reader
+"Using log poller finality violation checker"     # log poller backed
+```
+
+On a log poller reader follow [Resolving a Finality Violation](./resolving-finality-violation.md);
+on an RPC reader follow the investigated reset in
+[4. Recover a Source Range](./remediating-stuck-or-dropped-messages.md#recover-a-source-range).
+`evm_log_poller_last_processed_block` existing for the chain on that pod corroborates the log
+poller case.
+
+Record the evidence before restarting anything. The in-memory header store, the
+`finalityBlocked` flag and the violation gauge do not survive a restart, and the
+chain then reports plain `disabled` with the cause only in older logs. Capture the
+`FINALITY VIOLATION DETECTED` line with its `blockNumber`, `expectedParent` and
+`actualParent`, the per-member state counts, and the boundary you intend to
+assert. Many independent members reporting the same block and the same pair of
+hashes indicate a real reorg; disagreement points at a single RPC endpoint.
+
+`verifier_source_chain_finality_violated` is not reliable evidence on its own: it
+can be absent, and after a successful reset the series written by the checker is
+never cleared, so `== 1` keeps firing. Trust the logs and the state metric. After a
+restart a disabled chain's reader is not started, so use metric history, logs, and
+persisted chain status if the current series is absent.
 
 Use the per-node result to distinguish an isolated node failure from a
 committee-wide issue. For example, `poll_error` on 10 of 16 members can prevent

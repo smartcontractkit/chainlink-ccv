@@ -71,10 +71,13 @@ Drop evidence is separate from archives. It is retained for 30 days since its la
 See the [job-queue command reference](../../cli/jobqueue/README.md) and [policy hook guidance](../../verifier/docs/policy_hook.md).
 
 <a id="4-rewind-the-checkpoint-for-a-range"></a>
+<a id="recover-a-source-range"></a>
 
 ## 4. Recover a Source Range
 
 **Console path:** the console's source recovery page queries the same drop/incident evidence and submits an ordinary replay or an investigated reader reset with the actor filled from your session and an evidence note required. Operations are durable, so progress, cancel and resume survive page reloads and console restarts. The CLI steps below are the fallback and remain the reference for exact semantics.
+
+<a id="detect-and-scope-the-range"></a>
 
 ### Establish the scope
 
@@ -116,9 +119,39 @@ verifier ccv recovery reset-reader --verifier-id <OWNER> --chain-selector <SOURC
   --note '<INCIDENT; EVIDENCE_FOR_KNOWN_GOOD_BOUNDARY>'
 ```
 
-The reset boundary is `FIRST - 1` (zero for a range beginning at zero). This is an operator decision about canonical history. The live reset coordinates the database, buffered checkpoints and in-memory checker, records the action, and works for readers disabled at startup. An ordinary replay never clears disablement. A new finality violation remains sticky and requires a new investigated reset; resuming an old applied reset cannot clear it.
+The reset boundary is `FIRST - 1` (zero for a range beginning at zero). This is an operator decision about canonical history. The live reset coordinates the database, buffered checkpoints and in-memory checker, records the action, and works for readers disabled at startup. An ordinary replay never clears disablement, and a replay submitted against a finality-blocked reader is refused for that reason. A new finality violation remains sticky and requires a new investigated reset; resuming an old applied reset cannot clear it.
 
 On a LogPoller-backed EVM reader, both recovery forms read the LogPoller's tables rather than RPC. A range older than the LogPoller's retention returns no events, so recover it from saved payloads (reschedule), from canonical RPC evidence, or through the legacy fallback below, whose restart replays the LogPoller from the rewound checkpoint over RPC. Do not replay such a range into an empty result.
+
+### Choose the reset range
+
+A reset rewinds the checkpoint to `from-block - 1`. The range's `to-block` bounds only what the
+operation itself re-admits: on completion the durable checkpoint is clamped to
+`min(to-block, finalized head)` and normal polling resumes at `to-block + 1`, scanning forward to
+the head. A narrow reset at the boundary therefore unblocks the chain, and the rest of the
+disabled window is caught up by the ordinary poll path.
+
+That matters when the source RPC is degraded, because recovery chunks fail the whole operation on
+one transient fetch error, while normal polling only records `poll_error` and retries. Prefer a
+small `to-block` — one chunk is 100 blocks — so the terminal-failure surface is a single chunk
+instead of hundreds, and let normal polling absorb the backlog.
+
+Both phases still run, in order:
+
+1. The fresh checker validates headers from `from-block - 1` to the current finalized head, 1,000
+   blocks per poll. A small `to-block` does not shorten this. Expected intermediate polls log
+   `Failed to update finality checker | incomplete check: validated through ...` at ERROR; that is
+   progress, not a fault.
+2. The operation's chunks run over `[from-block, to-block]`, after which polling is released.
+
+Constraints worth knowing before submitting:
+
+- `reset-reader` requires a disabled reader, and once a reset has applied a second one is refused
+  (`reader is already enabled`). A wide operation cannot be replaced by a narrow one in flight.
+- A failed or cancelled reset keeps normal polling paused. Resume it to completion; cancelling does
+  not release the chain.
+- `next_block` survives cancel and resume, so repeated resumes never repeat committed work.
+- `replay` is refused while the reader is finality-blocked. Only the reset clears the disablement.
 
 ### Observe completion and control work
 
@@ -134,6 +167,21 @@ Inspect state, fixed target, next block, admission/drop/conflict/filter/error co
 Ordinary replay leaves the normal checkpoint alone and normal traffic continues. An applied reset holds normal polling until its range completes; cancelling/failing that reset intentionally keeps the durable pause. Resume that operation to finish. A superseding investigated reset is needed after another finality violation. Do not try to release the pause by editing checkpoint rows.
 
 Each recovery poll is bounded to at most 100 source blocks, 1,000 returned events and the configured source RPC timeout, with one chunk per owner at a time in the process and an active verification-queue capacity guard. Overlapping ranges cannot duplicate active jobs. Messages already attested can be reverified and old failed archives remain. `completed` means the range's queue work and evidence committed; confirm the affected IDs' final results separately.
+
+### Confirm the recovery is working
+
+Use these in order. The obvious gauges are misleading for the duration of a rebuild.
+
+1. `incomplete check: validated through block N` climbing toward the requested finalized block.
+2. `Reader re-enabled by live recovery` — the reset applied.
+3. `verifier_source_reader_last_processed_finalized_block` climbing after the operation completes:
+   normal polling catching up through the remainder of the window.
+
+Do not read these as faults while a reset is in flight: `verifier_source_reader_state` keeps its
+previous value for the whole rebuild, because the rebuild branch of the poll loop never repaints
+it and never runs the normal event cycle, and
+`verifier_source_reader_last_successful_poll_timestamp` goes stale for the same reason. Both
+recover once the operation completes.
 
 ### Legacy offline checkpoint fallback
 

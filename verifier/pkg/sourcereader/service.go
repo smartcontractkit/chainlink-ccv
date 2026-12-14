@@ -165,7 +165,7 @@ func NewService(
 	if messageRules == nil {
 		return nil, fmt.Errorf("messageRules cannot be nil")
 	}
-	metrics := monitoring.Metrics()
+	metrics := newVerifierLabeler(monitoring, verifierID, chainSelector)
 
 	finalityChecker, err := newFinalityChecker(
 		sourceCfg,
@@ -1393,12 +1393,19 @@ func (r *Service) persistDisabledLocked(ctx context.Context, cause string) {
 	}
 }
 
-func (r *Service) metrics() verifier.MetricLabeler {
-	return r.monitoring.Metrics().With(
-		"verifier_id", r.verifierID,
-		"source_chain", r.chainSelector.String(),
-		"source_chain_name", r.chainSelector.ChainName(),
+// newVerifierLabeler is the per-verifier labeler shared by the service and its finality checker.
+// Both write verifier_source_chain_finality_violated, so they must agree on the attribute set:
+// different attributes are different series, and a clear on one never reaches the other.
+func newVerifierLabeler(m verifier.Monitoring, verifierID string, chainSelector protocol.ChainSelector) verifier.MetricLabeler {
+	return m.Metrics().With(
+		"verifier_id", verifierID,
+		"source_chain", chainSelector.String(),
+		"source_chain_name", chainSelector.ChainName(),
 	)
+}
+
+func (r *Service) metrics() verifier.MetricLabeler {
+	return newVerifierLabeler(r.monitoring, r.verifierID, r.chainSelector)
 }
 
 // sourceLoaded returns the source reader's load state: nil for a reader with nothing to load.

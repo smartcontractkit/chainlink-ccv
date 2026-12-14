@@ -57,6 +57,26 @@ commands in steps 5 and 6 take no lease, so keep the verifier stopped until step
 
 - The logs contain `FINALITY VIOLATION DETECTED`.
 
+Confirm the reader is log-poller backed before continuing, because the rest of this runbook does
+not apply to an RPC reader. The startup log names the checker:
+
+```text
+"Using log poller finality violation checker"     # this runbook
+"Using header-based finality violation checker"   # RPC reader: use reset-reader instead
+```
+
+`evm_log_poller_last_processed_block` for the chain on that pod corroborates it. On an RPC reader
+`find-lca` and `remove-blocks` have nothing to repair; use the investigated reset in
+[4. Recover a Source Range](./remediating-stuck-or-dropped-messages.md#recover-a-source-range).
+
+Record the evidence before restarting anything. The in-memory header store, the `finalityBlocked`
+flag and the violation gauge do not survive a restart, and the chain then reports plain `disabled`
+with the cause only in older logs. Capture the `FINALITY VIOLATION DETECTED` line with its block
+number and both hashes, plus the per-member state counts. Many independent members reporting the
+same block and the same pair of hashes indicate a real reorg; disagreement points at one RPC
+endpoint. `verifier_source_chain_finality_violated` is not reliable on its own: it can be absent,
+and after a successful reset the series written by the checker is never cleared.
+
 ## 2. Find the last common ancestor
 
 `find-lca` only reads, so run it with the node or verifier running:

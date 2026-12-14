@@ -203,6 +203,15 @@ finishes it. A later finality violation stays sticky and needs a **new** investi
 reset — resuming an old applied reset cannot clear it. Published jobs and previous
 attestations are never deleted by a reset; there is no automatic undo of prior results.
 
+## Operation states
+
+For a recovery operation, `accepted` is the state immediately after a successful resume; `running`
+follows once the reader picks it up. A `failed` operation is not retried: it must be resumed, and
+while a `reset-reader` is `failed` or `cancelled` normal polling stays paused, so a resume loop is
+safer than clicking. See
+[4. Recover a Source Range](../runbooks/remediating-stuck-or-dropped-messages.md#recover-a-source-range)
+for range selection and the handoff back to normal polling.
+
 ## Operations
 
 **Upgrades.** The console ships in the verifier and executor images and runs in the
