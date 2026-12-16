@@ -3,6 +3,7 @@ package executor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
@@ -368,6 +369,15 @@ func Test_ChainlinkExecutor_HandleMessage_VerifierResults(t *testing.T) {
 			},
 			expectedRetry: false,
 			expectedError: false,
+		},
+		{
+			name: "permanent message rejection - should skip",
+			verifierResults: []protocol.VerifierResult{
+				{MessageID: protocol.Bytes32{}, Message: generateFakeMessage(1, 2, 1, nil, address2), MessageCCVAddresses: []protocol.UnknownAddress{}, MessageExecutorAddress: address2},
+			},
+			ccvInfoErr:    fmt.Errorf("failed to get Verifier Quorum for message: %w", chainaccess.ErrPermanentMessageRejection),
+			expectedRetry: false,
+			expectedError: true,
 		},
 	}
 

@@ -51,6 +51,7 @@ const (
 	MessageFailureClassExecutionStateRead   = "execution_state_read_failed"
 	MessageFailureClassVerificationDataRead = "verification_data_read_failed"
 	MessageFailureClassQuorumImpossible     = "quorum_impossible"
+	MessageFailureClassPermanentRejection   = "permanent_rejection"
 	MessageFailureClassQuorumNotMet         = "quorum_not_met"
 	MessageFailureClassHonestAttemptCheck   = "honest_attempt_check_failed"
 	MessageFailureClassMessageEncoding      = "message_encoding_failed"

@@ -96,6 +96,11 @@ var ErrSourceNotReady = errors.New("source not ready")
 // violation permanently disabled the reader; the chain stays down until an operator intervenes.
 var ErrSourceReaderDisabled = errors.New("source reader disabled after critical invariant violation")
 
+// ErrPermanentMessageRejection is returned by DestinationReader.GetCCVSForMessage when the destination
+// chain rejects the message permanently, for example a receiver that forbids the requested finality.
+// The executor must not retry a message with this error.
+var ErrPermanentMessageRejection = errors.New("permanent message rejection")
+
 // SourceLoader is an optional SourceReader capability for readers that must load a local index, such as
 // the EVM log poller, before serving reads.
 type SourceLoader interface {
