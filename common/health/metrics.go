@@ -31,6 +31,11 @@ const (
 // versionOnce keeps the version counter at one increment per process.
 var versionOnce sync.Once
 
+var buildAttributes = metric.WithAttributes(
+	attribute.String(versionAttribute, static.Version),
+	attribute.String(commitAttribute, static.Sha),
+)
+
 // MetricsRecorder publishes the health, uptime_seconds and version instruments the CL node emits.
 // It reads the Manager it was built with, so the metric and /health agree on which components exist.
 type MetricsRecorder struct {
@@ -39,15 +44,15 @@ type MetricsRecorder struct {
 
 	manager  *Manager
 	interval time.Duration
+	attrs    attribute.Set
 
-	health  metric.Int64Gauge
-	uptime  metric.Float64Counter
-	version metric.Int64Counter
+	health metric.Int64Gauge
+	uptime metric.Float64Counter
 }
 
 // NewMetricsRecorder creates the instruments on the global Beholder meter, which is a noop client
 // until telemetry is configured, so this is safe when Beholder is disabled.
-func NewMetricsRecorder(lggr logger.Logger, manager *Manager) (*MetricsRecorder, error) {
+func NewMetricsRecorder(lggr logger.Logger, manager *Manager, attrs ...attribute.KeyValue) (*MetricsRecorder, error) {
 	meter := beholder.GetMeter()
 
 	healthGauge, err := meter.Int64Gauge(healthInstrument,
@@ -60,18 +65,12 @@ func NewMetricsRecorder(lggr logger.Logger, manager *Manager) (*MetricsRecorder,
 	if err != nil {
 		return nil, err
 	}
-	version, err := meter.Int64Counter(versionInstrument,
-		metric.WithDescription("Version and SHA of the service"))
-	if err != nil {
-		return nil, err
-	}
-
 	r := &MetricsRecorder{
 		manager:  manager,
 		interval: metricsInterval,
+		attrs:    attribute.NewSet(attrs...),
 		health:   healthGauge,
 		uptime:   uptime,
-		version:  version,
 	}
 	r.Service, r.eng = services.Config{
 		Name:  "HealthMetricsRecorder",
@@ -80,13 +79,23 @@ func NewMetricsRecorder(lggr logger.Logger, manager *Manager) (*MetricsRecorder,
 	return r, nil
 }
 
-func (r *MetricsRecorder) start(ctx context.Context) error {
+// RecordVersion emits the binary version once per process, independent of job startup.
+func RecordVersion(ctx context.Context) error {
+	version, err := beholder.GetMeter().Int64Counter(versionInstrument,
+		metric.WithDescription("Version and SHA of the service"))
+	if err != nil {
+		return err
+	}
 	versionOnce.Do(func() {
-		r.version.Add(ctx, 1, metric.WithAttributes(
-			attribute.String(versionAttribute, static.Version),
-			attribute.String(commitAttribute, static.Sha),
-		))
+		version.Add(ctx, 1, buildAttributes)
 	})
+	return nil
+}
+
+func (r *MetricsRecorder) start(ctx context.Context) error {
+	if err := RecordVersion(ctx); err != nil {
+		return err
+	}
 	// Record once before ticking so the series exist immediately, as the CL node's checker does.
 	r.record(ctx)
 	// A plain ticker instead of services.NewTicker. The latter fires its first tick immediately,
@@ -109,11 +118,12 @@ func (r *MetricsRecorder) start(ctx context.Context) error {
 
 // record writes one value per registered component and accumulates uptime.
 func (r *MetricsRecorder) record(ctx context.Context) {
+	attrs := metric.WithAttributeSet(r.attrs)
 	for _, component := range r.manager.CheckReadiness(ctx).Services {
-		r.health.Record(ctx, healthStatusValue(component.Status),
+		r.health.Record(ctx, healthStatusValue(component.Status), attrs,
 			metric.WithAttributes(attribute.String(serviceIDAttribute, component.Name)))
 	}
-	r.uptime.Add(ctx, r.interval.Seconds())
+	r.uptime.Add(ctx, r.interval.Seconds(), attrs, buildAttributes)
 }
 
 // healthStatusValue maps readiness onto the two-valued health metric. Degraded counts as healthy:

@@ -615,6 +615,7 @@
       "unit": "",
       "description": "Health status by service",
       "labels": [
+        "layer",
         "service_id"
       ]
     },
@@ -623,7 +624,11 @@
       "kind": "Float64Counter",
       "unit": "",
       "description": "Uptime of the service in seconds",
-      "labels": []
+      "labels": [
+        "commit",
+        "layer",
+        "version"
+      ]
     },
     {
       "name": "version",
