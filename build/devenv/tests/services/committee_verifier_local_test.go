@@ -152,8 +152,7 @@ func stubOnRampGetStaticConfig(t *testing.T, rpcURL, onRampAddress string) {
 // TestServiceCommitteeVerifierLocalMode is an end-to-end check of bootstrap local mode
 // (app_config_mode = "local_app_config"): it launches an EVM chain and an aggregator, then a committee
 // verifier container whose app config is delivered via a mounted file instead of a Job Distributor.
-// The verifier must boot (its Postgres keystore initialized locally), report the bootstrap health
-// endpoint healthy, and serve its own /health — all without any JD in the environment.
+// The verifier must initialize its local keystore and pass combined readiness without JD.
 //
 // Named TestService... so the test-services CI job (which builds verifier:latest/aggregator:latest
 // and runs -run TestService) picks it up. Requires Docker.
@@ -286,7 +285,7 @@ func TestServiceCommitteeVerifierLocalMode(t *testing.T) {
 
 	// 5. The verifier's own coordinator must come up healthy. Use a per-request timeout so a single
 	//    stalled connection cannot block a poll longer than the Eventually interval.
-	healthURL := out.ExternalHTTPURL + "/health"
+	healthURL := out.BootstrapDBURL + "/health/ready"
 	healthClient := &http.Client{Timeout: 3 * time.Second}
 	require.Eventually(t, func() bool {
 		resp, err := healthClient.Get(healthURL)
@@ -295,7 +294,7 @@ func TestServiceCommitteeVerifierLocalMode(t *testing.T) {
 		}
 		defer func() { _ = resp.Body.Close() }()
 		return resp.StatusCode == http.StatusOK
-	}, 60*time.Second, 2*time.Second, "verifier /health did not become healthy in local mode")
+	}, 60*time.Second, 2*time.Second, "verifier /health/ready did not become healthy in local mode")
 }
 
 // TestServiceCommitteeVerifierLocalModeDeferredConfig exercises the no-JD delivery path used by the
@@ -414,7 +413,7 @@ func TestServiceCommitteeVerifierLocalModeDeferredConfig(t *testing.T) {
 
 	healthClient := &http.Client{Timeout: 3 * time.Second}
 	verifierHealthy := func() bool {
-		resp, err := healthClient.Get(out.ExternalHTTPURL + "/health")
+		resp, err := healthClient.Get(out.BootstrapDBURL + "/health/ready")
 		if err != nil {
 			return false
 		}
@@ -422,7 +421,7 @@ func TestServiceCommitteeVerifierLocalModeDeferredConfig(t *testing.T) {
 		return resp.StatusCode == http.StatusOK
 	}
 
-	// The coordinator (verifier :8100 /health) must NOT be up yet: no config has been delivered.
+	// The shared endpoint must report not ready until the config arrives.
 	require.False(t, verifierHealthy(), "verifier coordinator must not start before the config is delivered")
 
 	// Build and deliver the app config; the waiting bootstrapper should then start the coordinator.

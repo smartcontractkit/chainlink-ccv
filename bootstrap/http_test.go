@@ -13,6 +13,7 @@ import (
 	"github.com/ethereum/go-ethereum/crypto"
 	"github.com/stretchr/testify/require"
 
+	"github.com/smartcontractkit/chainlink-ccv/common/health"
 	"github.com/smartcontractkit/chainlink-common/keystore"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 )
@@ -33,23 +34,44 @@ func TestInfoServerApplicationReadiness(t *testing.T) {
 	require.JSONEq(t, `{"status":"ready"}`, recorder.Body.String())
 }
 
-func TestInfoServerHealthDoesNotRequireApplicationReadiness(t *testing.T) {
-	var ready atomic.Bool
-	server := newInfoServer(logger.Test(t), nil, 0, &ready)
-
-	recorder := httptest.NewRecorder()
-	server.handleHealth(recorder, httptest.NewRequest(http.MethodGet, HealthEndpoint, nil))
-	require.Equal(t, http.StatusOK, recorder.Code)
-	require.JSONEq(t, `{"status":"ok"}`, recorder.Body.String())
-}
-
-func TestInfoServerLiveness(t *testing.T) {
-	server := newInfoServer(logger.Test(t), nil, 0, new(atomic.Bool))
-
-	recorder := httptest.NewRecorder()
-	server.handleLiveness(recorder, httptest.NewRequest(http.MethodGet, LivenessEndpoint, nil))
-	require.Equal(t, http.StatusOK, recorder.Code)
-	require.JSONEq(t, `{"status":"alive"}`, recorder.Body.String())
+func TestInfoServerCombinedHealth(t *testing.T) {
+	b := &Bootstrapper{lggr: logger.Test(t), config: &Config{}}
+	b.initHealth(nil, nil)
+	server := b.infoServer
+	require.NoError(t, server.Start(t.Context()))
+	t.Cleanup(func() { require.NoError(t, server.Stop(context.Background())) })
+	routes := server.srv.Handler
+	w := httptest.NewRecorder()
+	routes.ServeHTTP(w, httptest.NewRequest(http.MethodPost, GetKeysEndpoint, nil))
+	require.Equal(t, http.StatusNotFound, w.Code)
+	for _, path := range []string{HealthEndpoint, LivenessEndpoint} {
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, httptest.NewRequest(http.MethodGet, path, nil))
+		require.Equal(t, http.StatusOK, w.Code)
+		require.JSONEq(t, `{"status":"alive"}`, w.Body.String())
+	}
+	check := func(code int, status health.ReadinessStatus) health.ReadinessResponse {
+		t.Helper()
+		w := httptest.NewRecorder()
+		routes.ServeHTTP(w, httptest.NewRequest(http.MethodGet, ReadinessEndpoint, nil))
+		require.Equal(t, code, w.Code)
+		var body health.ReadinessResponse
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &body))
+		require.Equal(t, status, body.Status)
+		return body
+	}
+	require.Len(t, check(http.StatusServiceUnavailable, health.NotReady).Services, 1)
+	skips := health.NewStartupSkips("job")
+	b.healthManager.Register(skips)
+	b.applicationReady.Store(true)
+	body := check(http.StatusOK, health.Ready)
+	require.Len(t, body.Services, 2)
+	require.Equal(t, "bootstrap", body.Services[0].Name)
+	require.Equal(t, "job", body.Services[1].Name)
+	skips.Skip("chain", errors.New("unavailable"))
+	check(http.StatusOK, health.Degraded)
+	server.serveFailed.Store(true)
+	check(http.StatusServiceUnavailable, health.NotReady)
 }
 
 // createInfoServerKeystore builds an in-memory keystore holding an ECDSA_S256 key and returns it
@@ -119,6 +141,7 @@ func TestRunnerApplicationReadinessTracksJobLifecycle(t *testing.T) {
 		},
 	}
 	runner := &runner{
+		deps:             ServiceDeps{HealthManager: health.NewManager(logger.Test(t))},
 		lggr:             logger.Test(t),
 		fac:              factory,
 		applicationReady: &ready,
@@ -132,10 +155,40 @@ func TestRunnerApplicationReadinessTracksJobLifecycle(t *testing.T) {
 	require.False(t, ready.Load())
 }
 
+func TestRunnerHealthOnReplacement(t *testing.T) {
+	lggr := logger.Test(t)
+	manager := health.NewManager(lggr, bootstrapHealth{})
+	starts := 0
+	r := &runner{lggr: lggr, deps: ServiceDeps{HealthManager: manager}, fac: &spyServiceFactory{
+		startFn: func(_ context.Context, _ any, deps ServiceDeps) error {
+			require.Same(t, manager, deps.HealthManager)
+			require.Len(t, manager.CheckReadiness(t.Context()).Services, 1)
+			manager.Register(health.NewStartupSkips("job"))
+			starts++
+			if starts == 2 {
+				return errors.New("replacement failed")
+			}
+			return nil
+		},
+		stopFn: func(context.Context) error {
+			require.Len(t, manager.CheckReadiness(t.Context()).Services, 1)
+			return nil
+		},
+	}}
+	const spec = "name = \"test\"\nappConfig = \"\""
+	require.NoError(t, r.StartJob(t.Context(), spec))
+	require.Len(t, manager.CheckReadiness(t.Context()).Services, 2)
+	require.NoError(t, r.StopJob(t.Context()))
+	require.ErrorContains(t, r.StartJob(t.Context(), spec), "replacement failed")
+	require.NoError(t, r.StartJob(t.Context(), spec))
+	require.NoError(t, r.StopJob(t.Context()))
+}
+
 func TestRunnerApplicationReadinessStaysFalseWhenJobStartFails(t *testing.T) {
 	var ready atomic.Bool
 	ready.Store(true)
 	runner := &runner{
+		deps: ServiceDeps{HealthManager: health.NewManager(logger.Test(t))},
 		lggr: logger.Test(t),
 		fac: &spyServiceFactory{startFn: func(context.Context, any, ServiceDeps) error {
 			return errors.New("start failed")
@@ -225,6 +278,7 @@ chain_id = "1"
 func TestRunnerStartJobFailureStopsFactory(t *testing.T) {
 	stopCalls := 0
 	runner := &runner{
+		deps: ServiceDeps{HealthManager: health.NewManager(logger.Test(t))},
 		lggr: logger.Test(t),
 		fac: &spyServiceFactory{
 			startFn: func(context.Context, any, ServiceDeps) error {

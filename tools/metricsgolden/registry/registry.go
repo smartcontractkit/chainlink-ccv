@@ -8,7 +8,6 @@ import (
 
 	"github.com/ethereum/go-ethereum/common"
 	"github.com/stretchr/testify/require"
-	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	aggmonitoring "github.com/smartcontractkit/chainlink-ccv/aggregator/pkg/monitoring"
@@ -118,7 +117,7 @@ var Targets = []Target{
 		Exercise: func(t *testing.T) {
 			manager := health.NewManager(logger.Test(t))
 			manager.Register(health.NewStartupSkips("skipped"))
-			recorder, err := health.NewMetricsRecorder(logger.Test(t), manager, attribute.String("layer", "bootstrap"))
+			recorder, err := health.NewMetricsRecorder(logger.Test(t), manager)
 			require.NoError(t, err)
 			require.NoError(t, recorder.Start(t.Context()))
 			t.Cleanup(func() { require.NoError(t, recorder.Close()) })
