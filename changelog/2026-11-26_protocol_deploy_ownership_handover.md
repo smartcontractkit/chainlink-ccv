@@ -92,7 +92,13 @@ ccvchangesets.DeployCommitteeVerifierInput{
 ### Proposal contents
 
 - **One proposal per timelock** — a timelock proposal targets one timelock per chain, so the RMNMCMS acceptances get their own proposal (built with qualifier `RMNMCMS`) next to the CLLCCIP one. In each, the transfer and acceptance come first, then the adapter's deferred writes, so the timelock owns the contracts before it runs them. After the proposals execute, a re-run proposes nothing.
-  - If the handover fails, the deployed refs are still returned so a retry finds the contracts. Rollback: `deploy.TransferOwnershipChangeset`, executed by the timelock.
+  - If the handover or the proposal build fails, the deployed refs and reports are still returned so a retry finds the contracts. Rollback: `deploy.TransferOwnershipChangeset`, executed by the timelock.
+
+### Validation before deploying
+
+- **`MCMS` defaults are applied once** — the changesets normalize `MCMS` (default action `Schedule`, qualifier `CLLCCIP`) before the handover, so the acceptance is always proposed against the timelock that receives ownership.
+- **Preflight** — verification fails before anything is deployed when the CLLCCIP timelock or its multisig is missing, and, for EVM protocol contracts, when the RMNMCMS timelock or its multisig is missing. `TimelockActionCancel` is rejected: a cancellation proposal cannot accept ownership or run the deferred writes.
+- **Handover scope** — the handover sees only the chain receiving ownership, so a chain outside `ChainSelectors` without MCMS no longer fails it.
 
 ## Compatibility & Requirements
 

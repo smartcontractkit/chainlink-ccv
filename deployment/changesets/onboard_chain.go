@@ -69,6 +69,10 @@ func OnboardChain() deployment.ChangeSetV2[OnboardChainInput] {
 	}
 
 	apply := func(e deployment.Environment, cfg OnboardChainInput) (deployment.ChangesetOutput, error) {
+		var err error
+		if cfg.ProtocolContracts.MCMS, err = normalizeMCMSInput(cfg.ProtocolContracts.MCMS); err != nil {
+			return deployment.ChangesetOutput{}, err
+		}
 		ds := datastore.NewMemoryDataStore()
 		var allReports []operations.Report[any, any]
 

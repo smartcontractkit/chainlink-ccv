@@ -9,6 +9,7 @@ import (
 	chainsel "github.com/smartcontractkit/chain-selectors"
 	mcmstypes "github.com/smartcontractkit/mcms/types"
 
+	ccipcommon "github.com/smartcontractkit/chainlink-ccip/deployment/utils"
 	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
@@ -76,7 +77,7 @@ func TestDeployCommitteeVerifier_Apply_TransfersOwnershipToTimelock(t *testing.T
 	require.NotNil(t, adapter.deployerKeyOwned)
 	require.False(t, *adapter.deployerKeyOwned, "the adapter is told to list contracts for the handover")
 	require.Len(t, *calls, 1)
-	require.Empty(t, (*calls)[0].qualifier)
+	require.Equal(t, ccipcommon.CLLQualifier, (*calls)[0].qualifier)
 	require.Equal(t, handoverVerifierAddr, (*calls)[0].refs[0].Address)
 	require.Equal(t,
 		[]string{handoverTransferAddr, handoverDeferredAddr},

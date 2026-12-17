@@ -50,6 +50,8 @@ func (a *outputProtocolContractsDeployAdapter) DeployProtocolContracts() *operat
 // transferCall records one ownership handover the changeset asked for.
 type transferCall struct {
 	qualifier string
+	action    mcmstypes.TimelockAction
+	chains    int
 	refs      []datastore.AddressRef
 }
 
@@ -58,8 +60,8 @@ func stubTransferToTimelock(t *testing.T, err error) *[]transferCall {
 	t.Helper()
 	calls := &[]transferCall{}
 	prev := transferToTimelock
-	transferToTimelock = func(sel uint64, _ deployment.Environment, in mcmsutil.Input, refs []datastore.AddressRef, _ *ccipchangesets.MCMSReaderRegistry, _ *deploy.TransferOwnershipAdapterRegistry) ([]mcmstypes.BatchOperation, []operations.Report[any, any], error) {
-		*calls = append(*calls, transferCall{qualifier: in.Qualifier, refs: refs})
+	transferToTimelock = func(sel uint64, env deployment.Environment, in mcmsutil.Input, refs []datastore.AddressRef, _ *ccipchangesets.MCMSReaderRegistry, _ *deploy.TransferOwnershipAdapterRegistry) ([]mcmstypes.BatchOperation, []operations.Report[any, any], error) {
+		*calls = append(*calls, transferCall{qualifier: in.Qualifier, action: in.TimelockAction, chains: len(env.BlockChains.ListChainSelectors()), refs: refs})
 		if err != nil {
 			return nil, nil, err
 		}
@@ -231,7 +233,7 @@ func TestDeployProtocolContracts_Apply_TransfersOwnershipToTimelocks(t *testing.
 	require.NoError(t, err)
 
 	require.Len(t, *calls, 2)
-	require.Empty(t, (*calls)[0].qualifier, "product contracts go to the timelock named by the MCMS input")
+	require.Equal(t, ccipcommon.CLLQualifier, (*calls)[0].qualifier, "product contracts go to the CLLCCIP timelock")
 	require.Equal(t, handoverRouterAddr, (*calls)[0].refs[0].Address)
 	require.Equal(t, ccipcommon.RMNTimelockQualifier, (*calls)[1].qualifier)
 	require.Equal(t, handoverRMNAddr, (*calls)[1].refs[0].Address)
@@ -303,4 +305,116 @@ func TestDeployProtocolContracts_Validation_RejectsNonCLLQualifier(t *testing.T)
 	input.MCMS.Qualifier = "ccvOwner"
 	err := DeployProtocolContracts().VerifyPreconditions(newProtocolDeployTestEnv([]uint64{sel}), input)
 	require.ErrorContains(t, err, `got MCMS qualifier "ccvOwner"`)
+}
+
+// gapMCMSReader resolves every MCMS contract except the ones a test removes.
+type gapMCMSReader struct {
+	stubMCMSReader
+	noTimelockFor string
+	noMCMFor      string
+	metadataErr   error
+}
+
+func (r gapMCMSReader) GetTimelockRef(e deployment.Environment, sel uint64, in mcmsutil.Input) (datastore.AddressRef, error) {
+	if in.Qualifier == r.noTimelockFor {
+		return datastore.AddressRef{}, nil
+	}
+	return r.stubMCMSReader.GetTimelockRef(e, sel, in)
+}
+
+func (r gapMCMSReader) GetMCMSRef(e deployment.Environment, sel uint64, in mcmsutil.Input) (datastore.AddressRef, error) {
+	if in.Qualifier == r.noMCMFor {
+		return datastore.AddressRef{}, nil
+	}
+	return r.stubMCMSReader.GetMCMSRef(e, sel, in)
+}
+
+func (r gapMCMSReader) GetChainMetadata(e deployment.Environment, sel uint64, in mcmsutil.Input) (mcmstypes.ChainMetadata, error) {
+	if r.metadataErr != nil {
+		return mcmstypes.ChainMetadata{}, r.metadataErr
+	}
+	return r.stubMCMSReader.GetChainMetadata(e, sel, in)
+}
+
+func useMCMSReader(t *testing.T, reader ccipchangesets.MCMSReader) {
+	t.Helper()
+	readers := ccipchangesets.NewMCMSReaderRegistry()
+	readers.RegisterMCMSReader(chainsel.FamilyEVM, reader)
+	prev := mcmsReaders
+	mcmsReaders = func() *ccipchangesets.MCMSReaderRegistry { return readers }
+	t.Cleanup(func() { mcmsReaders = prev })
+}
+
+func TestDeployProtocolContracts_Apply_HandoverUsesNormalizedMCMSInput(t *testing.T) {
+	sel := chainsel.TEST_90000001.Selector
+	registerOutputAdapter(t, handoverDeployOutput(sel))
+	calls := stubTransferToTimelock(t, nil)
+
+	input := timelockOwnedDeployInput(sel)
+	input.MCMS = &mcmsutil.Input{Description: "defaults only"}
+	_, err := DeployProtocolContracts().Apply(newTestEnvForApply(t, "nop", []uint64{sel}), input)
+	require.NoError(t, err)
+
+	require.NotEmpty(t, *calls)
+	for _, c := range *calls {
+		require.Equal(t, mcmstypes.TimelockActionSchedule, c.action, "an empty action would skip the adapter's timelock initialization")
+	}
+	require.Equal(t, ccipcommon.CLLQualifier, (*calls)[0].qualifier)
+	require.Empty(t, input.MCMS.TimelockAction, "the caller's input is not mutated")
+}
+
+func TestDeployProtocolContracts_Apply_HandoverIsScopedToTheChain(t *testing.T) {
+	sel := chainsel.TEST_90000001.Selector
+	other := chainsel.TEST_90000002.Selector
+	registerOutputAdapter(t, handoverDeployOutput(sel))
+	calls := stubTransferToTimelock(t, nil)
+
+	_, err := DeployProtocolContracts().Apply(newTestEnvForApply(t, "nop", []uint64{sel, other}), timelockOwnedDeployInput(sel))
+	require.NoError(t, err)
+
+	require.NotEmpty(t, *calls)
+	for _, c := range *calls {
+		require.Equal(t, 1, c.chains, "the ownership adapter resolves a timelock on every chain it is given")
+	}
+}
+
+func TestDeployProtocolContracts_Validation_RejectsCancel(t *testing.T) {
+	sel := chainsel.TEST_90000001.Selector
+	registerProtocolContractsDeployAdapter()
+	input := timelockOwnedDeployInput(sel)
+	input.MCMS.TimelockAction = mcmstypes.TimelockActionCancel
+	err := DeployProtocolContracts().VerifyPreconditions(newProtocolDeployTestEnv([]uint64{sel}), input)
+	require.ErrorContains(t, err, "cannot hand over ownership")
+}
+
+func TestDeployProtocolContracts_Validation_MissingRMNTimelock(t *testing.T) {
+	sel := chainsel.TEST_90000001.Selector
+	registerProtocolContractsDeployAdapter()
+	useMCMSReader(t, gapMCMSReader{noTimelockFor: ccipcommon.RMNTimelockQualifier})
+
+	err := DeployProtocolContracts().VerifyPreconditions(newProtocolDeployTestEnv([]uint64{sel}), timelockOwnedDeployInput(sel))
+	require.ErrorContains(t, err, `no timelock for MCMS qualifier "RMNMCMS"`)
+}
+
+func TestDeployProtocolContracts_Validation_MissingMultisig(t *testing.T) {
+	sel := chainsel.TEST_90000001.Selector
+	registerProtocolContractsDeployAdapter()
+	useMCMSReader(t, gapMCMSReader{noMCMFor: ccipcommon.CLLQualifier})
+
+	err := DeployProtocolContracts().VerifyPreconditions(newProtocolDeployTestEnv([]uint64{sel}), timelockOwnedDeployInput(sel))
+	require.ErrorContains(t, err, "multisig")
+}
+
+func TestDeployProtocolContracts_Apply_ProposalFailureKeepsDeployedRefs(t *testing.T) {
+	sel := chainsel.TEST_90000001.Selector
+	registerOutputAdapter(t, handoverDeployOutput(sel))
+	stubTransferToTimelock(t, nil)
+	useMCMSReader(t, gapMCMSReader{metadataErr: errors.New("no proposer")})
+
+	out, err := DeployProtocolContracts().Apply(newTestEnvForApply(t, "nop", []uint64{sel}), timelockOwnedDeployInput(sel))
+	require.ErrorContains(t, err, "no proposer")
+	require.NotNil(t, out.DataStore)
+	refs, err := out.DataStore.Addresses().Fetch()
+	require.NoError(t, err)
+	require.Len(t, refs, 2, "a retry must find the deployed contracts instead of redeploying them")
 }

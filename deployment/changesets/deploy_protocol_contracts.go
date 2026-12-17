@@ -12,6 +12,7 @@ import (
 	ccipcommon "github.com/smartcontractkit/chainlink-ccip/deployment/utils"
 	ccipchangesets "github.com/smartcontractkit/chainlink-ccip/deployment/utils/changesets"
 	ccipmcms "github.com/smartcontractkit/chainlink-ccip/deployment/utils/mcms"
+	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
@@ -45,13 +46,16 @@ func buildOutput(e deployment.Environment, ds datastore.MutableDataStore, res de
 	if mcmsInput != nil {
 		input = *mcmsInput
 	}
+	// The builder returns an empty output on error. Keep the deployed refs and
+	// reports so a retry finds the contracts instead of redeploying them.
+	failed := deployment.ChangesetOutput{Reports: res.Reports, DataStore: ds}
 	out, err := ccipchangesets.NewOutputBuilder(e, mcmsReaders()).
 		WithReports(res.Reports).
 		WithBatchOps(res.BatchOps).
 		WithDataStore(ds).
 		Build(input)
 	if err != nil {
-		return out, err
+		return failed, err
 	}
 	rmnInput := input
 	rmnInput.Qualifier = ccipcommon.RMNTimelockQualifier
@@ -59,7 +63,7 @@ func buildOutput(e deployment.Environment, ds datastore.MutableDataStore, res de
 		WithBatchOps(res.RMNBatchOps).
 		Build(rmnInput)
 	if err != nil {
-		return out, fmt.Errorf("build RMN timelock proposal: %w", err)
+		return failed, fmt.Errorf("build RMN timelock proposal: %w", err)
 	}
 	out.MCMSTimelockProposals = append(out.MCMSTimelockProposals, rmnOut.MCMSTimelockProposals...)
 	return out, nil
@@ -135,6 +139,10 @@ func DeployProtocolContracts() deployment.ChangeSetV2[DeployProtocolContractsInp
 	}
 
 	apply := func(e deployment.Environment, cfg DeployProtocolContractsInput) (deployment.ChangesetOutput, error) {
+		var err error
+		if cfg.MCMS, err = normalizeMCMSInput(cfg.MCMS); err != nil {
+			return deployment.ChangesetOutput{}, err
+		}
 		ds := datastore.NewMemoryDataStore()
 		res, err := deployProtocolContractsOnChains(e, cfg, ds)
 		if err != nil {
@@ -167,7 +175,7 @@ func validateProtocolContractsDeploy(e deployment.Environment, cfg DeployProtoco
 			return fmt.Errorf("DeployerContract is required for chain %d", sel)
 		}
 		if !chainCfg.DeployerKeyOwned {
-			if err := validateTimelockHandover(e, sel, cfg.MCMS); err != nil {
+			if err := validateTimelockHandover(e, sel, cfg.MCMS, true); err != nil {
 				return err
 			}
 		}
@@ -204,18 +212,44 @@ func requireMCMSForBatchOps(batchOps []mcmstypes.BatchOperation, mcmsInput *ccip
 	return nil
 }
 
+// normalizeMCMSInput returns a copy of in with the defaults applied and the
+// CLLCCIP qualifier made explicit. The handover and the proposal builder must
+// read the same values the validation checked: an empty action skips the
+// adapter's timelock initialization, and an empty qualifier can resolve another
+// timelock than the one ownership is transferred to.
+func normalizeMCMSInput(in *ccipmcms.Input) (*ccipmcms.Input, error) {
+	if in == nil {
+		return nil, nil
+	}
+	n := *in
+	if err := n.PopulateDefaults(); err != nil {
+		return nil, err
+	}
+	if n.Qualifier == "" {
+		n.Qualifier = ccipcommon.CLLQualifier
+	}
+	return &n, nil
+}
+
 // validateTimelockHandover checks, before anything is deployed, that the
-// proposal input is valid and the timelock receiving ownership exists.
-func validateTimelockHandover(e deployment.Environment, sel uint64, mcmsInput *ccipmcms.Input) error {
+// proposal input is valid and the MCMS contracts the proposals need exist:
+// the CLLCCIP timelock and its multisig, and for EVM, which hands RMN contracts
+// to the RMNMCMS timelock when requireRMN is set, that timelock and its multisig.
+func validateTimelockHandover(e deployment.Environment, sel uint64, mcmsInput *ccipmcms.Input, requireRMN bool) error {
 	if mcmsInput == nil {
 		return fmt.Errorf("MCMS input is required for chain %d: ownership is transferred to the timelock unless DeployerKeyOwned is set", sel)
 	}
-	proposal := *mcmsInput
-	if err := proposal.PopulateDefaults(); err != nil {
+	proposal, err := normalizeMCMSInput(mcmsInput)
+	if err != nil {
 		return fmt.Errorf("chain %d: %w", sel, err)
 	}
 	if err := proposal.Validate(); err != nil {
 		return fmt.Errorf("chain %d: %w", sel, err)
+	}
+	// A cancellation proposal cannot accept ownership or run the deferred writes.
+	if proposal.TimelockAction == mcmstypes.TimelockActionCancel {
+		return fmt.Errorf("chain %d: timelock action %q cannot hand over ownership, use %q or %q",
+			sel, proposal.TimelockAction, mcmstypes.TimelockActionSchedule, mcmstypes.TimelockActionBypass)
 	}
 	family, err := chainsel.GetSelectorFamily(sel)
 	if err != nil {
@@ -225,26 +259,54 @@ func validateTimelockHandover(e deployment.Environment, sel uint64, mcmsInput *c
 	if !ok {
 		return fmt.Errorf("chain %d: no MCMS reader registered for family %s", sel, family)
 	}
-	// Readers default an empty qualifier to CLLCCIP and return an empty ref, not an
-	// error, when the timelock is missing.
-	qualifier := proposal.Qualifier
-	if qualifier == "" {
-		qualifier = ccipcommon.CLLQualifier
-	}
 	// Adapters skip contracts the CLLCCIP timelock already owns. Handing them to
 	// another timelock would be proposed again on every run.
-	if qualifier != ccipcommon.CLLQualifier {
+	if proposal.Qualifier != ccipcommon.CLLQualifier {
 		return fmt.Errorf("chain %d: ownership can only be handed to the %s timelock, got MCMS qualifier %q",
-			sel, ccipcommon.CLLQualifier, qualifier)
+			sel, ccipcommon.CLLQualifier, proposal.Qualifier)
 	}
-	timelock, err := reader.GetTimelockRef(e, sel, proposal)
-	if err != nil {
-		return fmt.Errorf("chain %d: resolve timelock for MCMS qualifier %q: %w", sel, qualifier, err)
+	if err := requireMCMSContracts(e, reader, sel, *proposal); err != nil {
+		return err
 	}
-	if timelock.Address == "" {
-		return fmt.Errorf("chain %d: no timelock for MCMS qualifier %q (deploy MCMS first, or check mcms.qualifier)", sel, qualifier)
+	if requireRMN && family == chainsel.FamilyEVM {
+		rmnInput := *proposal
+		rmnInput.Qualifier = ccipcommon.RMNTimelockQualifier
+		return requireMCMSContracts(e, reader, sel, rmnInput)
 	}
 	return nil
+}
+
+// requireMCMSContracts checks that the timelock and the multisig for the input
+// are in the datastore. Readers return an empty ref, not an error, when a
+// contract is missing.
+func requireMCMSContracts(e deployment.Environment, reader ccipchangesets.MCMSReader, sel uint64, input ccipmcms.Input) error {
+	timelock, err := reader.GetTimelockRef(e, sel, input)
+	if err != nil {
+		return fmt.Errorf("chain %d: resolve timelock for MCMS qualifier %q: %w", sel, input.Qualifier, err)
+	}
+	if timelock.Address == "" {
+		return fmt.Errorf("chain %d: no timelock for MCMS qualifier %q (deploy MCMS first, or check mcms.qualifier)", sel, input.Qualifier)
+	}
+	mcm, err := reader.GetMCMSRef(e, sel, input)
+	if err != nil {
+		return fmt.Errorf("chain %d: resolve %s multisig for MCMS qualifier %q: %w", sel, input.TimelockAction, input.Qualifier, err)
+	}
+	if mcm.Address == "" {
+		return fmt.Errorf("chain %d: no %s multisig for MCMS qualifier %q (deploy MCMS first, or check mcms.qualifier)", sel, input.TimelockAction, input.Qualifier)
+	}
+	return nil
+}
+
+// handoverEnv limits the environment to the chain receiving the handover. The
+// EVM ownership adapter resolves the timelock on every EVM chain it is given,
+// so a chain outside the run without MCMS would fail the handover.
+func handoverEnv(e deployment.Environment, sel uint64) (deployment.Environment, error) {
+	c, err := e.BlockChains.GetBySelector(sel)
+	if err != nil {
+		return e, fmt.Errorf("chain %d: %w", sel, err)
+	}
+	e.BlockChains = cldf_chain.NewBlockChains(map[uint64]cldf_chain.BlockChain{sel: c})
+	return e, nil
 }
 
 // deployProtocolContractsOnChains deploys protocol contracts on every chain in
@@ -334,6 +396,10 @@ func transferToTimelocks(
 ) (deployResult, error) {
 	rmnInput := mcmsInput
 	rmnInput.Qualifier = ccipcommon.RMNTimelockQualifier
+	e, err := handoverEnv(e, sel)
+	if err != nil {
+		return deployResult{}, err
+	}
 	var res deployResult
 	handovers := []struct {
 		name  string

@@ -82,6 +82,10 @@ func DeployCommitteeVerifier() deployment.ChangeSetV2[DeployCommitteeVerifierInp
 	}
 
 	apply := func(e deployment.Environment, cfg DeployCommitteeVerifierInput) (deployment.ChangesetOutput, error) {
+		var err error
+		if cfg.MCMS, err = normalizeMCMSInput(cfg.MCMS); err != nil {
+			return deployment.ChangesetOutput{}, err
+		}
 		ds := datastore.NewMemoryDataStore()
 		res, err := deployCommitteeVerifiersOnChains(e, cfg, ds)
 		if err != nil {
@@ -117,7 +121,7 @@ func validateCommitteeVerifierDeploy(e deployment.Environment, cfg DeployCommitt
 			return fmt.Errorf("DeployerContract is required for chain %d", sel)
 		}
 		if !chainCfg.DeployerKeyOwned {
-			if err := validateTimelockHandover(e, sel, cfg.MCMS); err != nil {
+			if err := validateTimelockHandover(e, sel, cfg.MCMS, false); err != nil {
 				return err
 			}
 		}
