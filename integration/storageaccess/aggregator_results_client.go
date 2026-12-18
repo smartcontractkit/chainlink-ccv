@@ -2,7 +2,6 @@ package storageaccess
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 
 	"google.golang.org/grpc"
@@ -11,6 +10,8 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	verifierpb "github.com/smartcontractkit/chainlink-protos/chainlink-ccv/verifier/v1"
+
+	"github.com/smartcontractkit/chainlink-ccv/common/clienttls"
 )
 
 // ResultEntry is one message ID's slot in the aggregator's batch
@@ -43,7 +44,7 @@ type ResultsClient interface {
 // credentials by default, or plaintext to match an aggregator configured with
 // insecure_connection (otherwise every check against it fails as unreachable).
 func DialResultsClient(address string, insecureTransport bool) (ResultsClient, error) {
-	creds := credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+	creds := credentials.NewTLS(clienttls.Config())
 	if insecureTransport {
 		creds = insecure.NewCredentials()
 	}

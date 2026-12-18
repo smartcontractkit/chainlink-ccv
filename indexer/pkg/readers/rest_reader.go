@@ -10,9 +10,11 @@ import (
 	"strings"
 	"time"
 
+	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+
+	"github.com/smartcontractkit/chainlink-ccv/common/httpclient"
 	"github.com/smartcontractkit/chainlink-ccv/indexer/pkg/common"
 	"github.com/smartcontractkit/chainlink-ccv/protocol"
-	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 
 	v1 "github.com/smartcontractkit/chainlink-ccv/integration/pkg/api/v1"
 )
@@ -57,7 +59,7 @@ func NewRestReader(config RestReaderConfig) *ResilientReader {
 		if effectiveRequestTimeout == 0 {
 			effectiveRequestTimeout = defaultRequestTimeout
 		}
-		httpClient = &http.Client{Timeout: effectiveRequestTimeout}
+		httpClient = httpclient.New(effectiveRequestTimeout)
 	}
 
 	underlying := &restReader{
