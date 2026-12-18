@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.24.3](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.24.2...v0.24.3) (2026-12-18)
+
+
+### Bug Fixes
+
+* get ccv message error non retryable ([#1670](https://github.com/smartcontractkit/chainlink-ccv/issues/1670)) ([e86176d](https://github.com/smartcontractkit/chainlink-ccv/commit/e86176ddbb80202b4c7ba3f5b7c2f6c4e144ab50))
+
 ## [0.24.2](https://github.com/smartcontractkit/chainlink-ccv/compare/v0.24.1...v0.24.2) (2026-12-14)
 
 
