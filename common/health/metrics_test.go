@@ -130,7 +130,8 @@ func TestMetricsRecorder_HealthByComponent(t *testing.T) {
 	got := collect(t, reader)
 
 	require.Equal(t, map[string]int64{"ready": 1, "degraded": 1, "not_ready": 0}, got.statuses)
-	require.Equal(t, map[string]float64{"": metricsInterval.Seconds()}, got.uptime)
+	require.Equal(t, map[string]string{"ready": "app", "degraded": "app", "not_ready": "app"}, got.healthLayers)
+	require.Equal(t, map[string]float64{"app": metricsInterval.Seconds()}, got.uptime)
 	require.EqualValues(t, 1, got.version, "version is recorded once at start")
 }
 
@@ -142,7 +143,7 @@ func TestMetricsRecorder_EmptyManager(t *testing.T) {
 	got := collect(t, reader)
 
 	require.Empty(t, got.statuses)
-	require.Equal(t, map[string]float64{"": metricsInterval.Seconds()}, got.uptime)
+	require.Equal(t, map[string]float64{"app": metricsInterval.Seconds()}, got.uptime)
 }
 
 func TestMetricsRecorder_VersionRecordedOncePerProcess(t *testing.T) {
@@ -177,10 +178,10 @@ func TestMetricsRecorder_VersionRecordedOncePerProcess(t *testing.T) {
 
 	require.EqualValues(t, 1, early.version)
 	require.EqualValues(t, 1, late.version, "version counts once per process, not once per recorder")
-	require.Equal(t, map[string]string{"bootstrap": "bootstrap", "ready": ""}, late.healthLayers)
+	require.Equal(t, map[string]string{"bootstrap": "bootstrap", "ready": "app"}, late.healthLayers)
 	require.Equal(t, map[string]float64{
 		"bootstrap": metricsInterval.Seconds(),
-		"":          2 * metricsInterval.Seconds(),
+		"app":       2 * metricsInterval.Seconds(),
 	}, late.uptime)
 }
 

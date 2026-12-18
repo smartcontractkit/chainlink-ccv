@@ -52,6 +52,7 @@ type MetricsRecorder struct {
 
 // NewMetricsRecorder creates the instruments on the global Beholder meter, which is a noop client
 // until telemetry is configured, so this is safe when Beholder is disabled.
+// Health and uptime default to layer=app; a caller-supplied layer overrides it.
 func NewMetricsRecorder(lggr logger.Logger, manager *Manager, attrs ...attribute.KeyValue) (*MetricsRecorder, error) {
 	meter := beholder.GetMeter()
 
@@ -65,6 +66,7 @@ func NewMetricsRecorder(lggr logger.Logger, manager *Manager, attrs ...attribute
 	if err != nil {
 		return nil, err
 	}
+	attrs = append([]attribute.KeyValue{attribute.String("layer", "app")}, attrs...)
 	r := &MetricsRecorder{
 		manager:  manager,
 		interval: metricsInterval,
