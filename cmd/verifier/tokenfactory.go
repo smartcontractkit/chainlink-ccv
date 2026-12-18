@@ -320,13 +320,7 @@ func (tvf *tokenVerifierFactory) Start(ctx context.Context, spec bootstrap.JobSp
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 	}
-	go func() {
-		tvf.lggr.Infow("🌐 HTTP API server starting", "port", "8100")
-		if err := tvf.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			// TODO: how to register an error with the bootstrapper?
-			tvf.lggr.Errorw("HTTP server error", "error", err)
-		}
-	}()
+	deps.HealthManager.StartHTTPServer(tvf.httpServer, health.NotReady)
 
 	tvf.lggr.Infow("🎯 Verifier service fully started and ready!")
 

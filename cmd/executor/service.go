@@ -384,12 +384,7 @@ func (f *Factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 	}
-	go func() {
-		f.lggr.Infow("🌐 HTTP server starting", "port", executorConfig.HTTPListenPort)
-		if err := server.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-			f.lggr.Errorw("HTTP server error", "error", err)
-		}
-	}()
+	deps.HealthManager.StartHTTPServer(server, health.Degraded)
 	f.server = server
 
 	f.adminStop, err = startAdminConsole(f.lggr, spec, &transmitterBalanceSource{

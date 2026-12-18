@@ -546,12 +546,7 @@ func (f *factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 	}
-	go func() {
-		lggr.Infow("🌐 HTTP server starting", "port", listenPort)
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			lggr.Errorw("HTTP server error", "error", err)
-		}
-	}()
+	deps.HealthManager.StartHTTPServer(server, health.Degraded)
 
 	f.server = server
 	f.coordinator = coordinator
