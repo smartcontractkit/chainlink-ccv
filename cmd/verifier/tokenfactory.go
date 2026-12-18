@@ -37,11 +37,10 @@ import (
 type tokenVerifierFactory struct {
 	bootstrap.ServiceFactory
 
-	coordinators   []*verifier.Coordinator
-	httpServer     *http.Server
-	adminStop      func()
-	lggr           logger.Logger
-	healthRecorder *health.MetricsRecorder
+	coordinators []*verifier.Coordinator
+	httpServer   *http.Server
+	adminStop    func()
+	lggr         logger.Logger
 }
 
 var _ bootstrap.ServiceFactoryValidator = (*tokenVerifierFactory)(nil)
@@ -83,10 +82,6 @@ func NewTokenVerifierServiceFactory() bootstrap.ServiceFactory {
 // Stop tries to stop all services gracefully.
 func (tvf *tokenVerifierFactory) Stop(_ context.Context) error {
 	var errs []error
-	if tvf.healthRecorder != nil {
-		errs = append(errs, tvf.healthRecorder.Close())
-		tvf.healthRecorder = nil
-	}
 	if tvf.adminStop != nil {
 		tvf.adminStop()
 		tvf.adminStop = nil
@@ -311,22 +306,12 @@ func (tvf *tokenVerifierFactory) Start(ctx context.Context, spec bootstrap.JobSp
 		return fmt.Errorf("failed to start any token verifier across %d configured", len(cfg.TokenVerifiers))
 	}
 
-	healthReporters := make([]protocol.HealthReporter, 0, len(tvf.coordinators)+1)
 	for _, coordinator := range tvf.coordinators {
-		healthReporters = append(healthReporters, coordinator)
+		deps.HealthManager.Register(coordinator)
 	}
-	healthReporters = append(healthReporters, startupSkips)
-	ginRouter, healthManager := tokenapi.NewHTTPAPI(tvf.lggr, storage.NewCCVReader(postgresStorage), healthReporters, verifierMonitoring)
+	deps.HealthManager.Register(startupSkips)
+	ginRouter := tokenapi.NewHTTPAPI(tvf.lggr, storage.NewCCVReader(postgresStorage), verifierMonitoring)
 	verifierMonitoring.RecordServiceStarted(ctx)
-
-	recorder, err := health.NewMetricsRecorder(tvf.lggr, healthManager)
-	if err != nil {
-		return fmt.Errorf("failed to create health metrics recorder: %w", err)
-	}
-	if err := recorder.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start health metrics recorder: %w", err)
-	}
-	tvf.healthRecorder = recorder
 
 	// Start HTTP server with Gin router
 	tvf.httpServer = &http.Server{
@@ -335,13 +320,7 @@ func (tvf *tokenVerifierFactory) Start(ctx context.Context, spec bootstrap.JobSp
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 	}
-	go func() {
-		tvf.lggr.Infow("🌐 HTTP API server starting", "port", "8100")
-		if err := tvf.httpServer.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			// TODO: how to register an error with the bootstrapper?
-			tvf.lggr.Errorw("HTTP server error", "error", err)
-		}
-	}()
+	deps.HealthManager.StartHTTPServer(tvf.httpServer, health.NotReady)
 
 	tvf.lggr.Infow("🎯 Verifier service fully started and ready!")
 

@@ -3,8 +3,10 @@ package health
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
@@ -88,6 +90,33 @@ func TestManager_RegisterDistinctNames(t *testing.T) {
 
 	require.Len(t, manager.components, 2)
 	require.Empty(t, logs.All(), "distinct names must not log")
+}
+
+func TestManager_HTTPServerBindFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, listener.Close()) })
+
+	for status, code := range map[ReadinessStatus]int{Degraded: http.StatusOK, NotReady: http.StatusServiceUnavailable} {
+		t.Run(string(status), func(t *testing.T) {
+			m := NewManager(logger.Test(t))
+			server := &http.Server{Addr: listener.Addr().String(), ReadHeaderTimeout: time.Second}
+			t.Cleanup(func() { require.NoError(t, server.Close()) })
+			m.StartHTTPServer(server, status)
+
+			require.Eventually(t, func() bool {
+				return m.CheckReadiness(t.Context()).Status == status
+			}, time.Second, 10*time.Millisecond)
+			body := m.CheckReadiness(t.Context())
+			require.Equal(t, code, body.StatusCode())
+			require.Len(t, body.Services, 1)
+			require.Equal(t, "app.HTTPServer", body.Services[0].Name)
+			require.Contains(t, body.Services[0].Error, server.Addr)
+			require.Equal(t, Alive, m.CheckLiveness(t.Context()).Status)
+			m.Reset()
+			require.Equal(t, Ready, m.CheckReadiness(t.Context()).Status)
+		})
+	}
 }
 
 func TestManager_CheckLiveness(t *testing.T) {

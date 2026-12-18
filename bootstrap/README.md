@@ -27,7 +27,7 @@ image rebuild):
 - `app_config_mode = "local_app_config"`: run without JD. The bootstrapper reads the app config from
   the file at `local_app_config_path` instead of receiving it from JD. If the config also carries a
   keystore (`[db]`+`[keystore].password`, or `[keystore].backend = "kms"`), it initializes one so the
-  service can sign (and starts the info server when `[server]` is set); a service that needs no
+  service can sign. A service that needs no
   keystore (the token verifier) omits them. This is the mode for the CCV starter kit and local
   testing where JD is not available.
 
@@ -44,6 +44,9 @@ server_wsrpc_url = "ws://jd.example.com:8080/ws"
 # Local mode
 app_config_mode = "local_app_config"
 local_app_config_path = "/etc/myapp/app-config.toml"
+
+[server]
+listen_port = 9988
 
 # [db] + [keystore] here too if the service signs (committee verifier, executor); omit for the token verifier
 ```
@@ -68,7 +71,7 @@ Local mode (no JD):
 
 ```sh
 docker run \
-  -v ./bootstrap-config.toml:/etc/config.toml \      # app_config_mode="local_app_config", local_app_config_path=..., [db]+[keystore]
+  -v ./bootstrap-config.toml:/etc/config.toml \      # app_config_mode="local_app_config", local_app_config_path=..., [server], [db]+[keystore]
   -v ./app-config.toml:/etc/myapp/app-config.toml \  # the app config, formerly shipped by JD
   verifier:latest
 ```
@@ -92,6 +95,20 @@ Notes:
   a partial file. When the file is already present at startup, the service starts immediately.
 - The app config is read once when the service starts. Editing `local_app_config_path` after the
   service has started is not picked up — restart the process to apply changes.
+
+## Health checks
+
+Both modes require `[server].listen_port`. Point health probes at that port. The application
+port still serves business routes such as `/stats` and `/v1/verifications`.
+
+| Route | Behavior on the bootstrap port |
+| --- | --- |
+| `/health`, `/health/live` | Returns 200 once the server responds, even before job delivery. |
+| `/ready` | Returns 200 once the application factory starts successfully. |
+| `/health/ready` | Returns 503 while waiting for a job or when a component is not ready. Ready and degraded states return 200. |
+
+The response lists bootstrap and job reporters together by name. Job replacement removes
+only the job reporters.
 
 # Configuration
 

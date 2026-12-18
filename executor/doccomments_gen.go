@@ -19,7 +19,7 @@ func (Configuration) DocComments() map[string]commentparsing.FieldDoc {
 		"ChainConfiguration":        {Comment: "ChainConfiguration is a map of chain selector to chain configuration.\nThis is used to configure the chain-specific configuration for each chain such as addresses, executor pool, and execution interval."},
 		"DataNotReadyRetryInterval": {Comment: "DataNotReadyRetryInterval is the base delay between retries when verifier data is not yet available.\nDefaults to 1 second. Exponential backoff applies up to the executor stagger interval."},
 		"ExecutorID":                {Comment: "ExecutorID is the ID of this executor. This executorID should be present in the executor pool."},
-		"HTTPListenPort":            {Comment: "HTTPListenPort is the port the executor's own HTTP server (/health) listens on.\nDefaults to 8101. Inert in CL mode, which serves its own API.\nOmitted from marshaled job specs when unset so CL-mode specs are unchanged."},
+		"HTTPListenPort":            {Comment: "HTTPListenPort configures the standalone executor HTTP server (default 8101).\nBootstrap serves health on its own port.\nIgnored in CL mode and omitted from job specs when unset."},
 		"IndexerAddress":            {Comment: "IndexerAddress is the list of indexer URLs to receive messages + verifications from.\nThe executor will use these for failover if one indexer becomes unavailable."},
 		"IndexerQueryLimit":         {Comment: "IndexerQueryLimit is the maximum number of messages to query from the Indexer at once.\nDefaults to 100."},
 		"LookbackWindow":            {Comment: "LookbackWindow is the window of time to look back for new messages when an Executor first starts up.\nDefaults to 1 hour."},

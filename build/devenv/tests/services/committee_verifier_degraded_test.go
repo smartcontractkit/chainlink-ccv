@@ -40,7 +40,7 @@ type degradedStack struct {
 }
 
 // TestServiceCommitteeVerifierDegradedChain runs a verifier with one healthy and one unreachable EVM chain.
-// The unreachable chain's source reader never becomes ready, so /health must report degraded, not 503.
+// The unreachable chain's source reader never becomes ready, so /health/ready must report degraded, not 503.
 // Named TestService... so the test-services CI job picks it up. Requires Docker.
 func TestServiceCommitteeVerifierDegradedChain(t *testing.T) {
 	if testing.Short() {
@@ -75,7 +75,7 @@ func TestServiceCommitteeVerifierDegradedChain(t *testing.T) {
 	require.NotNil(t, out)
 
 	body := watchVerifierHealth(t, out)
-	waitForHealth(t, out.ExternalHTTPURL+"/health", http.StatusOK, body)
+	waitForHealth(t, out.BootstrapDBURL+"/health/ready", http.StatusOK, body)
 	require.Equal(t, health.Degraded, body.Status, "one dead chain must degrade the verifier, not stop it")
 
 	coordinator := findDegradedService(t, *body, "verifier.Coordinator["+stack.verifier+"]")
@@ -112,7 +112,7 @@ func TestServiceCommitteeVerifierNoUsableChain(t *testing.T) {
 	require.NotNil(t, out)
 
 	body := watchVerifierHealth(t, out)
-	waitForHealth(t, out.ExternalHTTPURL+"/health", http.StatusServiceUnavailable, body)
+	waitForHealth(t, out.BootstrapDBURL+"/health/ready", http.StatusServiceUnavailable, body)
 	require.Equal(t, health.NotReady, body.Status, "a verifier with no ready chain must be NotReady")
 
 	coordinator := findDegradedService(t, *body, "verifier.Coordinator["+stack.verifier+"]")
@@ -122,7 +122,7 @@ func TestServiceCommitteeVerifierNoUsableChain(t *testing.T) {
 }
 
 // watchVerifierHealth terminates the verifier on cleanup and, if the test failed, logs the last
-// /health body and the container log tail. The returned body is filled by waitForHealth.
+// /health/ready body and the container log tail. The returned body is filled by waitForHealth.
 func watchVerifierHealth(t *testing.T, out *committeeverifier.Output) *health.ReadinessResponse {
 	t.Helper()
 	terminateOnCleanup(t, out.Container)
@@ -130,7 +130,7 @@ func watchVerifierHealth(t *testing.T, out *committeeverifier.Output) *health.Re
 	body := &health.ReadinessResponse{}
 	t.Cleanup(func() {
 		if t.Failed() {
-			t.Logf("/health body: %+v", *body)
+			t.Logf("/health/ready body: %+v", *body)
 			t.Logf("verifier log tail:\n%s", services.ContainerLogTail(context.Background(), out.Container, 64<<10))
 		}
 	})
@@ -149,7 +149,7 @@ func waitForHealth(t *testing.T, healthURL string, wantCode int, body *health.Re
 		defer func() { _ = resp.Body.Close() }()
 		*body = health.ReadinessResponse{}
 		return resp.StatusCode == wantCode && json.NewDecoder(resp.Body).Decode(body) == nil
-	}, 90*time.Second, 2*time.Second, "verifier /health did not answer %d", wantCode)
+	}, 90*time.Second, 2*time.Second, "verifier /health/ready did not answer %d", wantCode)
 }
 
 // launchDegradedCommitteeVerifier starts an aggregator and a committee verifier in local mode. The
@@ -303,7 +303,7 @@ func evmSelectorString(t *testing.T, chainID string) string {
 	return strconv.FormatUint(details.ChainSelector, 10)
 }
 
-// findDegradedService returns the named service from a /health body, failing the test if it is absent.
+// findDegradedService returns the named service from a /health/ready body, failing the test if it is absent.
 func findDegradedService(t *testing.T, body health.ReadinessResponse, name string) health.ServicesHealth {
 	t.Helper()
 	for _, svc := range body.Services {
@@ -311,7 +311,7 @@ func findDegradedService(t *testing.T, body health.ReadinessResponse, name strin
 			return svc
 		}
 	}
-	require.Failf(t, "service missing from /health", "no service named %q in %+v", name, body.Services)
+	require.Failf(t, "service missing from /health/ready", "no service named %q in %+v", name, body.Services)
 	return health.ServicesHealth{}
 }
 
