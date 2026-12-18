@@ -246,6 +246,12 @@ func (cle *ChainlinkExecutor) HandleMessage(ctx context.Context, message protoco
 
 	verifierResults, verifierQuorum, noResultsReason, err := cle.getVerifierResultsAndQuorum(ctx, message, messageID)
 	if err != nil {
+		if errors.Is(err, chainaccess.ErrPermanentMessageRejection) {
+			cle.lggr.Infow("skipping execution and not retrying due to permanent message rejection", protocol.LogTypeKey, protocol.LogTypeMessageFailure, protocol.LogKeyMessageID, messageID)
+			metrics.IncrementUnrecoverableMessageFailure(ctx)
+			metrics.IncrementMessageFailure(ctx, monitoring.MessageTransitionStageExecution, false, monitoring.MessageFailureClassPermanentRejection)
+			return false, err
+		}
 		cle.lggr.Warnw("delaying execution due to failed request for verifier results and quorum", protocol.LogKeyMessageID, messageID)
 		metrics.IncrementMessageFailure(ctx, monitoring.MessageTransitionStageExecution, true, monitoring.MessageFailureClassVerificationDataRead)
 		return true, err
