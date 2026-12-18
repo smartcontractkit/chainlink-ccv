@@ -41,6 +41,7 @@ type infoServer struct {
 
 	keyStore         keystore.Keystore
 	applicationReady *atomic.Bool
+	serveFailed      atomic.Bool
 }
 
 func newInfoServer(lggr logger.Logger, keyStore keystore.Keystore, listenPort int, applicationReady *atomic.Bool) *infoServer {
@@ -75,12 +76,20 @@ func (s *infoServer) Start(ctx context.Context) error {
 
 		s.wg.Go(func() {
 			if err := s.srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				s.serveFailed.Store(true)
 				s.lggr.Errorw("HTTP server error", "error", err)
 			}
 		})
 
 		return nil
 	})
+}
+
+func (s *infoServer) Ready() error {
+	if s.serveFailed.Load() {
+		return errors.New("bootstrap info server failed to serve")
+	}
+	return s.StateMachine.Ready()
 }
 
 func (s *infoServer) handleHealth(w http.ResponseWriter, r *http.Request) {

@@ -18,12 +18,14 @@ import (
 	"github.com/BurntSushi/toml"
 	"github.com/grafana/pyroscope-go"
 	"github.com/jmoiron/sqlx"
+	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
 	pb "github.com/smartcontractkit/chainlink-protos/orchestrator/feedsmanager"
 
 	dbpkg "github.com/smartcontractkit/chainlink-ccv/bootstrap/db"
 	"github.com/smartcontractkit/chainlink-ccv/bootstrap/keys"
+	"github.com/smartcontractkit/chainlink-ccv/common/health"
 	jdclient "github.com/smartcontractkit/chainlink-ccv/common/jd/client"
 	"github.com/smartcontractkit/chainlink-ccv/common/jd/lifecycle"
 	jobstore "github.com/smartcontractkit/chainlink-ccv/common/jd/store"
@@ -270,6 +272,7 @@ type Bootstrapper struct {
 	pyroscope *pyroscope.Profiler
 	// configRecorder records the beholder config metric; closed on stop.
 	configRecorder *monitoring.ConfigRecorder
+	healthRecorder *health.MetricsRecorder
 }
 
 // NewBootstrapper creates a new [Bootstrapper] with the given config and service factory.
@@ -343,6 +346,11 @@ func (b *Bootstrapper) initMonitoring(ctx context.Context, signer crypto.Signer)
 	if err != nil {
 		return fmt.Errorf("failed to setup beholder: %w", err)
 	}
+	if mon.Beholder.Enabled {
+		if err := health.RecordVersion(ctx); err != nil {
+			b.lggr.Warnw("Failed to record binary version", "error", err)
+		}
+	}
 	lggr, err := logging.InitLogger(b.name, mon.LogLevel, mon)
 	if err != nil {
 		return fmt.Errorf("failed to init logger: %w", err)
@@ -369,6 +377,54 @@ func (b *Bootstrapper) initMonitoring(ctx context.Context, signer crypto.Signer)
 	lggr.Infow("Monitoring initialized", "config", mon)
 	return nil
 }
+
+func (b *Bootstrapper) startHealthMetrics(ctx context.Context) {
+	if b.config.Monitoring == nil || !b.config.Monitoring.Beholder.Enabled {
+		return
+	}
+	manager := health.NewManager(b.lggr)
+	manager.Register(bootstrapHealth{lifecycleManager: b.lifecycleManager, infoServer: b.infoServer})
+	recorder, err := health.NewMetricsRecorder(b.lggr, manager, attribute.String("layer", "bootstrap"))
+	if err == nil {
+		err = recorder.Start(ctx)
+	}
+	if err != nil {
+		b.lggr.Warnw("Failed to start bootstrap health metrics", "error", err)
+		return
+	}
+	b.healthRecorder = recorder
+}
+
+func (b *Bootstrapper) stopHealthMetrics() {
+	if b.healthRecorder != nil {
+		if err := b.healthRecorder.Close(); err != nil {
+			b.lggr.Warnw("Failed to stop bootstrap health metrics", "error", err)
+		}
+		b.healthRecorder = nil
+	}
+}
+
+// bootstrapHealth tracks the infrastructure lifecycle independently of application readiness.
+type bootstrapHealth struct {
+	lifecycleManager *lifecycle.Manager
+	infoServer       *infoServer
+}
+
+func (h bootstrapHealth) Name() string { return "bootstrap" }
+
+func (h bootstrapHealth) Ready() error {
+	if h.lifecycleManager != nil {
+		if err := h.lifecycleManager.Ready(); err != nil {
+			return err
+		}
+	}
+	if h.infoServer != nil {
+		return h.infoServer.Ready()
+	}
+	return nil
+}
+
+func (h bootstrapHealth) HealthReport() map[string]error { return nil }
 
 // chainTypeFromString maps a config chain type string to the proto ChainType enum.
 // It uses the proto-generated ChainType_value map so new enum values are supported
@@ -549,6 +605,7 @@ func (b *Bootstrapper) startWithJDLifecycle(ctx context.Context) error {
 		return fmt.Errorf("failed to start info server: %w", err)
 	}
 	b.infoServer = infoServer
+	b.startHealthMetrics(ctx)
 
 	return nil
 }
@@ -630,6 +687,7 @@ func (b *Bootstrapper) startLocal(ctx context.Context) error {
 		}
 		b.infoServer = infoServer
 	}
+	b.startHealthMetrics(ctx)
 
 	// Defer the service start until the config file is present. The watch path requires a keystore
 	// and info server (its whole purpose is exposing signing keys while the config is provisioned);
@@ -646,7 +704,11 @@ func (b *Bootstrapper) startLocal(ctx context.Context) error {
 		return nil
 	}
 
-	return b.startLocalService(ctx, keyStore)
+	if err := b.startLocalService(ctx, keyStore); err != nil {
+		b.stopHealthMetrics()
+		return err
+	}
+	return nil
 }
 
 // startLocalService reads the app config file, builds the accessor registry (injecting the keystore
@@ -755,6 +817,7 @@ func (b *Bootstrapper) Start(ctx context.Context) error {
 //   - Local mode: factory.Stop runs first, then accCloser.CloseAll; the info server is stopped if
 //     it was started.
 func (b *Bootstrapper) Stop(ctx context.Context) error {
+	b.stopHealthMetrics()
 	b.applicationReady.Store(false)
 	if b.lifecycleManager != nil {
 		if err := b.lifecycleManager.Stop(); err != nil {

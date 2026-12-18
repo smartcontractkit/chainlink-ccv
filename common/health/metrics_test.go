@@ -7,9 +7,11 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+	"go.opentelemetry.io/otel/attribute"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 
+	"github.com/smartcontractkit/chainlink-ccv/common/static"
 	"github.com/smartcontractkit/chainlink-common/pkg/beholder"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 )
@@ -29,9 +31,10 @@ func (m *mockDegradedComponent) Name() string { return m.name }
 
 // recorded is one collection of the instruments the recorder writes.
 type recorded struct {
-	statuses map[string]int64
-	uptime   float64
-	version  float64
+	statuses     map[string]int64
+	healthLayers map[string]string
+	uptime       map[string]float64
+	version      int64
 }
 
 // installCollectingMeter points the Beholder meter at a manual reader and returns the reader.
@@ -51,9 +54,9 @@ func installCollectingMeter(t *testing.T) *sdkmetric.ManualReader {
 	return reader
 }
 
-func startRecorder(t *testing.T, manager *Manager) *MetricsRecorder {
+func startRecorder(t *testing.T, manager *Manager, attrs ...attribute.KeyValue) *MetricsRecorder {
 	t.Helper()
-	recorder, err := NewMetricsRecorder(logger.Test(t), manager)
+	recorder, err := NewMetricsRecorder(logger.Test(t), manager, attrs...)
 	require.NoError(t, err)
 	require.NoError(t, recorder.Start(t.Context()))
 	t.Cleanup(func() { require.NoError(t, recorder.Close()) })
@@ -66,7 +69,11 @@ func collect(t *testing.T, reader *sdkmetric.ManualReader) recorded {
 	var rm metricdata.ResourceMetrics
 	require.NoError(t, reader.Collect(context.Background(), &rm))
 
-	out := recorded{statuses: make(map[string]int64)}
+	out := recorded{
+		statuses:     make(map[string]int64),
+		healthLayers: make(map[string]string),
+		uptime:       make(map[string]float64),
+	}
 	for _, sm := range rm.ScopeMetrics {
 		for _, m := range sm.Metrics {
 			switch m.Name {
@@ -76,39 +83,33 @@ func collect(t *testing.T, reader *sdkmetric.ManualReader) recorded {
 				for _, dp := range gauge.DataPoints {
 					id, _ := dp.Attributes.Value(serviceIDAttribute)
 					out.statuses[id.AsString()] = dp.Value
+					layer, _ := dp.Attributes.Value("layer")
+					out.healthLayers[id.AsString()] = layer.AsString()
 				}
 			case uptimeInstrument:
-				out.uptime = sumFloat(t, m.Data, "uptime_seconds")
+				sum, ok := m.Data.(metricdata.Sum[float64])
+				require.True(t, ok, "uptime_seconds must be a Float64Counter")
+				for _, dp := range sum.DataPoints {
+					version, ok := dp.Attributes.Value(versionAttribute)
+					require.True(t, ok, "uptime_seconds must carry the version label")
+					require.Equal(t, static.Version, version.AsString())
+					commit, ok := dp.Attributes.Value(commitAttribute)
+					require.True(t, ok, "uptime_seconds must carry the commit label")
+					require.Equal(t, static.Sha, commit.AsString())
+					layer, _ := dp.Attributes.Value("layer")
+					out.uptime[layer.AsString()] = dp.Value
+				}
 			case versionInstrument:
-				out.version = float64(sumInt(t, m.Data, "version"))
+				sum, ok := m.Data.(metricdata.Sum[int64])
+				require.True(t, ok, "version must be an Int64Counter")
+				require.Len(t, sum.DataPoints, 1)
+				dp := sum.DataPoints[0]
+				require.Equal(t, 2, dp.Attributes.Len(), "version carries only version and commit")
+				out.version = dp.Value
 			}
 		}
 	}
 	return out
-}
-
-// sumFloat returns the total of a float counter's data points, which is what a scrape reports.
-func sumFloat(t *testing.T, data metricdata.Aggregation, name string) float64 {
-	t.Helper()
-	sum, ok := data.(metricdata.Sum[float64])
-	require.True(t, ok, "%s must be a Float64Counter", name)
-	total := 0.0
-	for _, dp := range sum.DataPoints {
-		total += dp.Value
-	}
-	return total
-}
-
-// sumInt returns the total of an int counter's data points.
-func sumInt(t *testing.T, data metricdata.Aggregation, name string) int64 {
-	t.Helper()
-	sum, ok := data.(metricdata.Sum[int64])
-	require.True(t, ok, "%s must be an Int64Counter", name)
-	var total int64
-	for _, dp := range sum.DataPoints {
-		total += dp.Value
-	}
-	return total
 }
 
 // resetVersionOnce makes the per-process version counter fresh for a test.
@@ -129,7 +130,8 @@ func TestMetricsRecorder_HealthByComponent(t *testing.T) {
 	got := collect(t, reader)
 
 	require.Equal(t, map[string]int64{"ready": 1, "degraded": 1, "not_ready": 0}, got.statuses)
-	require.InDelta(t, metricsInterval.Seconds(), got.uptime, 0.001, "uptime accumulates one tick")
+	require.Equal(t, map[string]string{"ready": "app", "degraded": "app", "not_ready": "app"}, got.healthLayers)
+	require.Equal(t, map[string]float64{"app": metricsInterval.Seconds()}, got.uptime)
 	require.EqualValues(t, 1, got.version, "version is recorded once at start")
 }
 
@@ -141,18 +143,32 @@ func TestMetricsRecorder_EmptyManager(t *testing.T) {
 	got := collect(t, reader)
 
 	require.Empty(t, got.statuses)
-	require.InDelta(t, metricsInterval.Seconds(), got.uptime, 0.001)
+	require.Equal(t, map[string]float64{"app": metricsInterval.Seconds()}, got.uptime)
 }
 
 func TestMetricsRecorder_VersionRecordedOncePerProcess(t *testing.T) {
 	resetVersionOnce()
 	reader := installCollectingMeter(t)
 
+	require.NoError(t, RecordVersion(t.Context()))
+	beforeBootstrap := collect(t, reader)
+	require.EqualValues(t, 1, beforeBootstrap.version)
+	require.Empty(t, beforeBootstrap.uptime)
+	require.Empty(t, beforeBootstrap.statuses)
+
+	bootstrap := NewManager(logger.Test(t))
+	bootstrap.Register(&mockHealthyComponent{name: "bootstrap"})
+	startRecorder(t, bootstrap, attribute.String("layer", "bootstrap"))
+	beforeJob := collect(t, reader)
+	require.EqualValues(t, 1, beforeJob.version)
+	require.Equal(t, map[string]int64{"bootstrap": 1}, beforeJob.statuses)
+	require.Equal(t, map[string]string{"bootstrap": "bootstrap"}, beforeJob.healthLayers)
+	require.Equal(t, map[string]float64{"bootstrap": metricsInterval.Seconds()}, beforeJob.uptime)
+
 	manager := NewManager(logger.Test(t))
 	manager.Register(&mockHealthyComponent{name: "ready"})
 
-	// A JD job replacement rebuilds the recorder: version must not count the same build twice,
-	// but uptime restarts on purpose, so a restart stays visible.
+	// Replacing a job rebuilds its recorder while leaving the bootstrap recorder running.
 	first := startRecorder(t, manager)
 	early := collect(t, reader)
 	require.NoError(t, first.Close())
@@ -162,10 +178,11 @@ func TestMetricsRecorder_VersionRecordedOncePerProcess(t *testing.T) {
 
 	require.EqualValues(t, 1, early.version)
 	require.EqualValues(t, 1, late.version, "version counts once per process, not once per recorder")
-	// The counter is process-scoped by construction: the replacement adds to the same series
-	// rather than restarting it. Only a process restart resets it, which is what makes restarts
-	// visible, and unlike a clock it never counts time the service was not running.
-	require.InDelta(t, 2*metricsInterval.Seconds(), late.uptime, 0.001)
+	require.Equal(t, map[string]string{"bootstrap": "bootstrap", "ready": "app"}, late.healthLayers)
+	require.Equal(t, map[string]float64{
+		"bootstrap": metricsInterval.Seconds(),
+		"app":       2 * metricsInterval.Seconds(),
+	}, late.uptime)
 }
 
 func TestHealthStatusValue(t *testing.T) {
