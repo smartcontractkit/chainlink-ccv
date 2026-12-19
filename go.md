@@ -259,34 +259,28 @@ flowchart LR
 	click chainlink-ccip href "https://github.com/smartcontractkit/chainlink-ccip"
 	chainlink-ccip/ccv/chains/evm
 	click chainlink-ccip/ccv/chains/evm href "https://github.com/smartcontractkit/chainlink-ccip"
-	chainlink-ccip/chains/evm
+	chainlink-ccip/chains/evm --> mcms
 	click chainlink-ccip/chains/evm href "https://github.com/smartcontractkit/chainlink-ccip"
 	chainlink-ccip/chains/solana --> chainlink-ccip/chains/solana/gobindings
 	chainlink-ccip/chains/solana --> chainlink-common
 	click chainlink-ccip/chains/solana href "https://github.com/smartcontractkit/chainlink-ccip"
 	chainlink-ccip/chains/solana/gobindings
 	click chainlink-ccip/chains/solana/gobindings href "https://github.com/smartcontractkit/chainlink-ccip"
-	chainlink-ccip/deployment
+	chainlink-ccip/deployment --> mcms
 	click chainlink-ccip/deployment href "https://github.com/smartcontractkit/chainlink-ccip"
 	chainlink-ccv --> chainlink-ccip/chains/evm
-	chainlink-ccv --> chainlink-common/x/config
-	chainlink-ccv --> chainlink-evm
-	chainlink-ccv --> chainlink-protos/chainlink-ccv/committee-verifier
-	chainlink-ccv --> chainlink-protos/chainlink-ccv/heartbeat
-	chainlink-ccv --> chainlink-protos/chainlink-ccv/message-discovery
-	chainlink-ccv --> chainlink-protos/chainlink-ccv/message-rules
-	chainlink-ccv --> chainlink-protos/orchestrator
-	chainlink-ccv --> chainlink-solana
-	chainlink-ccv --> chainlink-testing-framework/framework
 	click chainlink-ccv href "https://github.com/smartcontractkit/chainlink-ccv"
 	chainlink-ccv/build/devenv --> chainlink-ccv/integration/evm
+	chainlink-ccv/build/devenv --> chainlink-protos/chainlink-ccv/heartbeat
+	chainlink-ccv/build/devenv --> chainlink-protos/chainlink-ccv/message-rules
 	chainlink-ccv/build/devenv --> chainlink/deployment
 	click chainlink-ccv/build/devenv href "https://github.com/smartcontractkit/chainlink-ccv"
-	chainlink-ccv/deployment
+	chainlink-ccv/deployment --> mcms
 	click chainlink-ccv/deployment href "https://github.com/smartcontractkit/chainlink-ccv"
 	chainlink-ccv/indexer/cmd/oapigen --> chainlink-ccv
 	click chainlink-ccv/indexer/cmd/oapigen href "https://github.com/smartcontractkit/chainlink-ccv"
 	chainlink-ccv/integration/evm --> chainlink-ccv/deployment
+	chainlink-ccv/integration/evm --> chainlink-common/x/config
 	click chainlink-ccv/integration/evm href "https://github.com/smartcontractkit/chainlink-ccv"
 	chainlink-common --> chainlink-common/pkg/chipingress
 	chainlink-common --> chainlink-protos/billing/go
@@ -313,6 +307,7 @@ flowchart LR
 	chainlink-data-streams
 	click chainlink-data-streams href "https://github.com/smartcontractkit/chainlink-data-streams"
 	chainlink-deployments-framework --> chainlink-protos/op-catalog
+	chainlink-deployments-framework --> mcms
 	click chainlink-deployments-framework href "https://github.com/smartcontractkit/chainlink-deployments-framework"
 	chainlink-evm --> chainlink-common/keystore
 	chainlink-evm --> chainlink-data-streams
@@ -415,12 +410,13 @@ flowchart LR
 	chainlink/deployment --> chainlink-ccip/deployment
 	chainlink/deployment --> chainlink-ccv
 	chainlink/deployment --> chainlink-evm/contracts/cre/gobindings
+	chainlink/deployment --> chainlink-protos/chainlink-ccv/committee-verifier
+	chainlink/deployment --> chainlink-protos/chainlink-ccv/message-discovery
 	chainlink/deployment --> chainlink-sui/deployment
 	chainlink/deployment --> chainlink-testing-framework/parrot
 	chainlink/deployment --> chainlink-testing-framework/seth
 	chainlink/deployment --> chainlink-ton/deployment
 	chainlink/deployment --> chainlink/v2
-	chainlink/deployment --> mcms
 	click chainlink/deployment href "https://github.com/smartcontractkit/chainlink"
 	chainlink/v2 --> chainlink-automation
 	chainlink/v2 --> chainlink-evm
@@ -458,6 +454,7 @@ flowchart LR
 	mcms --> chainlink-canton
 	mcms --> chainlink-deployments-framework
 	mcms --> chainlink-protos/job-distributor
+	mcms --> chainlink-testing-framework/framework
 	mcms --> go-daml
 	click mcms href "https://github.com/smartcontractkit/mcms"
 	quarantine
