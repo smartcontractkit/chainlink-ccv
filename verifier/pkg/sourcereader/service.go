@@ -165,7 +165,7 @@ func NewService(
 	if messageRules == nil {
 		return nil, fmt.Errorf("messageRules cannot be nil")
 	}
-	metrics := monitoring.Metrics()
+	metrics := newVerifierLabeler(monitoring, verifierID, chainSelector)
 
 	finalityChecker, err := newFinalityChecker(
 		sourceCfg,
@@ -1178,13 +1178,30 @@ func (r *Service) sendReadyMessages(ctx context.Context, latest, safe, finalized
 			msgID := task.MessageID
 			r.sentTasks[msgID] = task
 			delete(r.pendingTasks, msgID)
+			pendingFor := time.Since(r.pendingSince[msgID])
 			delete(r.pendingSince, msgID)
+			r.reorgTracker.Remove(task.Message.DestChainSelector, task.Message.SequenceNumber)
+
 			r.messageMetrics(task.Message).IncrementMessageTransition(
 				ctx,
 				monitoring.MessageTransitionStageAdmission,
 				monitoring.MessageTransitionOutcomePublished,
-				monitoring.MessageTransitionReasonNone)
-			r.reorgTracker.Remove(task.Message.DestChainSelector, task.Message.SequenceNumber)
+				monitoring.MessageTransitionReasonNone,
+			)
+			r.logger.Infow("Message published to verification queue",
+				protocol.LogTypeKey, protocol.LogTypeMessageStatus,
+				protocol.LogKeyMessageID, msgID,
+				protocol.LogKeySourceChain, task.Message.SourceChainSelector,
+				protocol.LogKeyDestChain, task.Message.DestChainSelector,
+				protocol.LogKeySeqNum, task.Message.SequenceNumber,
+				"finality", task.Message.Finality,
+				"sourceBlock", task.BlockNumber,
+				"sourceBlockTimestamp", task.SourceBlockTimestamp,
+				"finalizedBlock", task.FinalizedBlockAtReady,
+				"readyAt", task.ReadyForVerificationAt,
+				"publishedAt", task.PushedToVerificationQueueAt,
+				"pendingFor", pendingFor,
+			)
 
 			span := tracing.SpanFromContext(task.TraceContext)
 			span.AddEvent(monitoring.EventTaskPublished,
@@ -1376,12 +1393,19 @@ func (r *Service) persistDisabledLocked(ctx context.Context, cause string) {
 	}
 }
 
-func (r *Service) metrics() verifier.MetricLabeler {
-	return r.monitoring.Metrics().With(
-		"verifier_id", r.verifierID,
-		"source_chain", r.chainSelector.String(),
-		"source_chain_name", r.chainSelector.ChainName(),
+// newVerifierLabeler is the per-verifier labeler shared by the service and its finality checker.
+// Both write verifier_source_chain_finality_violated, so they must agree on the attribute set:
+// different attributes are different series, and a clear on one never reaches the other.
+func newVerifierLabeler(m verifier.Monitoring, verifierID string, chainSelector protocol.ChainSelector) verifier.MetricLabeler {
+	return m.Metrics().With(
+		"verifier_id", verifierID,
+		"source_chain", chainSelector.String(),
+		"source_chain_name", chainSelector.ChainName(),
 	)
+}
+
+func (r *Service) metrics() verifier.MetricLabeler {
+	return newVerifierLabeler(r.monitoring, r.verifierID, r.chainSelector)
 }
 
 // sourceLoaded returns the source reader's load state: nil for a reader with nothing to load.

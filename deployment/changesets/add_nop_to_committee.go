@@ -121,7 +121,7 @@ func AddNOPToCommittee() deployment.ChangeSetV2[AddNOPToCommitteeInput] {
 		}
 		writes := committeeWrites{mcms: cfg.MCMS}
 		if err := applySignerChangesOnchain(e, cfg.CommitteeQualifier, cfg.NOPAlias, signerFamily,
-			cfg.SourceChainSelectors, cfg.NewThreshold, buildAddSignerChange, &writes); err != nil {
+			cfg.SourceChainSelectors, destinationChainScope{}, cfg.NewThreshold, buildAddSignerChange, &writes); err != nil {
 			return deployment.ChangesetOutput{}, err
 		}
 		return writes.output(e)
@@ -151,6 +151,27 @@ func validateStep1NOP(e deployment.Environment, qualifier, nopAlias string, sour
 	return nil
 }
 
+type destinationChainScope struct {
+	included []uint64
+	excluded []uint64
+}
+
+func (s destinationChainScope) filter(chains []uint64) []uint64 {
+	if len(s.included) == 0 && len(s.excluded) == 0 {
+		return chains
+	}
+	filtered := make([]uint64, 0, len(chains))
+	for _, sel := range chains {
+		if len(s.included) > 0 && !slices.Contains(s.included, sel) {
+			continue
+		}
+		if !slices.Contains(s.excluded, sel) {
+			filtered = append(filtered, sel)
+		}
+	}
+	return filtered
+}
+
 // applySignerChangesOnchain is the shared apply core of AddNOPToCommittee and RemoveNOPFromCommittee.
 // It collects into writes the ApplySignatureConfigs writes the deployer key could not execute.
 func applySignerChangesOnchain(
@@ -159,6 +180,7 @@ func applySignerChangesOnchain(
 	nopAlias string,
 	signerFamily string,
 	sourceChainSelectors []uint64,
+	destScope destinationChainScope,
 	newThreshold uint8,
 	buildChange func(*adapters.CommitteeState, string, uint8, []uint64) (adapters.SignatureConfigChange, error),
 	writes *committeeWrites,
@@ -171,6 +193,7 @@ func applySignerChangesOnchain(
 	}
 
 	committeeChains := adapters.AllDeployedCommitteeVerifierChains(e.DataStore, committeeQualifier)
+	committeeChains = destScope.filter(committeeChains)
 	if len(committeeChains) == 0 {
 		return fmt.Errorf(
 			"no dest chains found with committee verifier for qualifier %q — ensure adapters are registered and the committee is deployed",

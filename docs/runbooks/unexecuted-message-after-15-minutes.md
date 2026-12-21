@@ -7,13 +7,32 @@ An external message-aware alert fires:
 > CCIP message `0xabc...def` has not been executed after 15 minutes.
 
 The executor metrics deliberately do not include `message_id` labels. Before
-using this runbook, use Atlas, the indexer, logs, or the message trace viewer
-to resolve the message to its `source_chain_name` and `dest_chain_name`. Set the
-matching Grafana dashboard variables.
+using this runbook, use the message's record (step 0), Atlas, the indexer, or
+logs to resolve the message to its `source_chain_name` and `dest_chain_name`.
+Set the matching Grafana dashboard variables.
 
 This runbook determines whether executors received the message, whether it is
 blocked in scheduling or execution, and whether the problem affects one
 executor, an executor pool, a lane, or shared infrastructure.
+
+## 0. Confirm the Message Is Verified
+
+Paste the message ID into the `CCIP 2.0 - Message Details` Grafana dashboard.
+It reads the message from the `ccip.messages_flat` table and loads its Jaeger
+trace when one was recorded.
+
+- **Timing breakdown** splits the delay into send to finality, finality to
+  verified, verified to first execution, and first to last execution. If the
+  message has no verified time yet, it is not an executor problem: follow
+  [Runbook: Message Unverified After 15 Minutes](./unverified-message-after-15-minutes.md).
+- **Timestamps and latencies (T1..T6)** shows when enough verifications existed
+  for execution (T4), when the indexer ingested each verifier's result (T5.x),
+  and the first and successful execution (T6). A gap between T4 and the T5.x
+  values points at the indexer; a gap between T5.x and T6 points at the
+  executors.
+- **Delivery status** shows whether the message succeeded on its first try.
+  For a failed message, the status links the revert's error selector; the full
+  revert data is in the technical details panels.
 
 ## 1. Confirm Executor Indexer Connectivity
 
@@ -95,8 +114,9 @@ max by (node_id) (
 )
 ```
 
-Growing pending work or an oldest pending age above 15 minutes indicates a
-scheduling or worker-capacity problem. High in-flight work with a stable queue
+Growing pending work or an oldest pending age above 15 minutes can indicate a
+scheduling or worker-capacity problem, but also includes messages retried after
+an executor-address mismatch (step 4). High in-flight work with a stable queue
 indicates slow or blocked execution attempts. A backlog isolated to one node
 indicates a local executor issue; the same pattern across pool members suggests
 a lane or shared dependency issue.
@@ -121,6 +141,7 @@ sum by (node_id, outcome, reason) (
 | `skipped/already_executed` | Another executor already completed execution. | Confirm destination-chain execution state; the alert may be stale. |
 | `skipped/honest_attempt_exists` | Another honest executor or third party already attempted execution. | Confirm destination-chain execution state and attempt outcome. |
 | `skipped/no_verifier_results` | Required verifier results are not available yet. | Return to verifier/indexer triage. |
+| `skipped/not_default_executor` | Results were returned, but all specified an executor other than this pool's configured default. | Inspect the message's executor address. `Client.NO_EXECUTION_ADDRESS` (`0xeba517d200000000000000000000000000000000`) opts out of automatic execution; otherwise check the designated executor and pool configuration. |
 | `skipped/poller_not_ready` | Destination execution-attempt poller is not ready. | Investigate the destination reader. |
 | `succeeded` | The executor transmitted the report successfully. | Confirm destination-chain state; then close or hand off the alert. |
 
@@ -156,7 +177,7 @@ sum by (node_id, reason) (
 | `honest_attempt_check_failed` | Destination attempt checker failed. |
 | `message_encoding_failed` or `transmitter_rejected` | Terminal report construction or transmitter failure. |
 | `transmission_failed` | Destination transmission failed and will retry. |
-| `data_not_ready` | Fast retry while prerequisite data or state becomes available. |
+| `data_not_ready` | Fast retry while prerequisite data or state becomes available; also accompanies `not_default_executor`, including opted-out messages. |
 | `execution_contended` | Retry after transmission contention, using the executor-pool stagger. |
 
 ## 6. Check Destination Reader Failures

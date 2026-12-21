@@ -1,3 +1,6 @@
 tmp/
 secrets.toml
 generated.toml
+
+# `go build ./...` in cmd/oapigen writes the binary here
+cmd/oapigen/oapigen

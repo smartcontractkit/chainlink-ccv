@@ -2,6 +2,7 @@ package adapters
 
 import (
 	"fmt"
+	"slices"
 	"sync"
 
 	chainsel "github.com/smartcontractkit/chain-selectors"
@@ -147,11 +148,30 @@ func GetTokenPoolOnchainRegistry() *FamilyRegistry[TokenPoolOnchainAdapter] {
 
 // AllDeployedCommitteeVerifierChains returns every chain selector that has a
 // committee verifier deployed for the given qualifier, across all families.
+// Results are family-checked, deduplicated, and sorted to prevent duplicate writes.
 func AllDeployedCommitteeVerifierChains(ds datastore.DataStore, qualifier string) []uint64 {
+	return allDeployedCommitteeVerifierChains(GetAggregatorRegistry(), ds, qualifier)
+}
+
+func allDeployedCommitteeVerifierChains(
+	registry *FamilyRegistry[AggregatorConfigAdapter], ds datastore.DataStore, qualifier string,
+) []uint64 {
+	seen := make(map[uint64]struct{})
 	var chains []uint64
-	GetAggregatorRegistry().ForEach(func(_ string, a AggregatorConfigAdapter) {
-		chains = append(chains, a.GetDeployedChains(ds, qualifier)...)
+	registry.ForEach(func(family string, a AggregatorConfigAdapter) {
+		for _, sel := range a.GetDeployedChains(ds, qualifier) {
+			selectorFamily, err := chainsel.GetSelectorFamily(sel)
+			if err != nil || selectorFamily != family {
+				continue
+			}
+			if _, exists := seen[sel]; exists {
+				continue
+			}
+			seen[sel] = struct{}{}
+			chains = append(chains, sel)
+		}
 	})
+	slices.Sort(chains)
 	return chains
 }
 
