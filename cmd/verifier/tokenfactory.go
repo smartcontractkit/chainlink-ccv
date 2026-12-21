@@ -307,9 +307,9 @@ func (tvf *tokenVerifierFactory) Start(ctx context.Context, spec bootstrap.JobSp
 	}
 
 	for _, coordinator := range tvf.coordinators {
-		deps.HealthManager.Register(coordinator)
+		deps.RegisterHealth(coordinator, health.NotReady)
 	}
-	deps.HealthManager.Register(startupSkips)
+	deps.RegisterHealth(startupSkips, health.NotReady)
 	ginRouter := tokenapi.NewHTTPAPI(tvf.lggr, storage.NewCCVReader(postgresStorage), verifierMonitoring)
 	verifierMonitoring.RecordServiceStarted(ctx)
 
@@ -320,7 +320,9 @@ func (tvf *tokenVerifierFactory) Start(ctx context.Context, spec bootstrap.JobSp
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 	}
-	deps.HealthManager.StartHTTPServer(tvf.httpServer, health.NotReady)
+	apiServer := health.NewObservedServer(tvf.lggr, tvf.httpServer)
+	deps.RegisterHealth(apiServer, health.NotReady)
+	apiServer.Start()
 
 	tvf.lggr.Infow("🎯 Verifier service fully started and ready!")
 

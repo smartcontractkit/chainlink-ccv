@@ -88,6 +88,14 @@ type ServiceDeps struct {
 	HealthManager *health.Manager
 }
 
+// RegisterHealth registers r with the health manager; a no-op when deps carry none.
+// onFailure is NotReady for required components and Degraded for optional ones.
+func (d ServiceDeps) RegisterHealth(r protocol.HealthReporter, onFailure health.ReadinessStatus) {
+	if d.HealthManager != nil {
+		d.HealthManager.Register(health.WithCriticality(r, onFailure))
+	}
+}
+
 // ServiceFactory is an interface implemented by the application that seeks to be bootstrapped.
 type ServiceFactory interface {
 	// Start starts the service with the parsed config received from JD.

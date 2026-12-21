@@ -372,10 +372,10 @@ func (f *Factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 		c.String(http.StatusOK, "CCV Executor is running!\nExecutor ID: %s\n", executorConfig.ExecutorID)
 	})
 
-	deps.HealthManager.Register(f.coordinator)
-	deps.HealthManager.Register(startupSkips)
+	deps.RegisterHealth(f.coordinator, health.NotReady)
+	deps.RegisterHealth(startupSkips, health.NotReady)
 	if len(degradedAccessors) > 0 {
-		deps.HealthManager.Register(accessorsHealthReporter{reporters: degradedAccessors})
+		deps.RegisterHealth(accessorsHealthReporter{reporters: degradedAccessors}, health.NotReady)
 	}
 
 	server := &http.Server{
@@ -384,7 +384,9 @@ func (f *Factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 	}
-	deps.HealthManager.StartHTTPServer(server, health.Degraded)
+	apiServer := health.NewObservedServer(f.lggr, server)
+	deps.RegisterHealth(apiServer, health.Degraded)
+	apiServer.Start()
 	f.server = server
 
 	f.adminStop, err = startAdminConsole(f.lggr, spec, &transmitterBalanceSource{

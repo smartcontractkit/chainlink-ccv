@@ -524,8 +524,8 @@ func (f *factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 		lggr.Infow("Verifier ID: %s\n", coordinatorConfig.VerifierID)
 	})
 
-	deps.HealthManager.Register(coordinator)
-	deps.HealthManager.Register(startupSkips)
+	deps.RegisterHealth(coordinator, health.NotReady)
+	deps.RegisterHealth(startupSkips, health.NotReady)
 
 	router.GET("/stats", func(c *gin.Context) {
 		stats := fanOutWriter.GetStats()
@@ -546,7 +546,9 @@ func (f *factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 	}
-	deps.HealthManager.StartHTTPServer(server, health.Degraded)
+	apiServer := health.NewObservedServer(f.lggr, server)
+	deps.RegisterHealth(apiServer, health.Degraded)
+	apiServer.Start()
 
 	f.server = server
 	f.coordinator = coordinator
