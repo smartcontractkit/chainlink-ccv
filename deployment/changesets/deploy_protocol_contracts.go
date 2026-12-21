@@ -12,7 +12,7 @@ import (
 	ccipcommon "github.com/smartcontractkit/chainlink-ccip/deployment/utils"
 	ccipchangesets "github.com/smartcontractkit/chainlink-ccip/deployment/utils/changesets"
 	ccipmcms "github.com/smartcontractkit/chainlink-ccip/deployment/utils/mcms"
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
@@ -305,7 +305,7 @@ func handoverEnv(e deployment.Environment, sel uint64) (deployment.Environment, 
 	if err != nil {
 		return e, fmt.Errorf("chain %d: %w", sel, err)
 	}
-	e.BlockChains = cldf_chain.NewBlockChains(map[uint64]cldf_chain.BlockChain{sel: c})
+	e.BlockChains = cldfchain.NewBlockChains(map[uint64]cldfchain.BlockChain{sel: c})
 	return e, nil
 }
 

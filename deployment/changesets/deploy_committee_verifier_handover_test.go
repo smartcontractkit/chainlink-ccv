@@ -10,7 +10,7 @@ import (
 	mcmstypes "github.com/smartcontractkit/mcms/types"
 
 	ccipcommon "github.com/smartcontractkit/chainlink-ccip/deployment/utils"
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
 
@@ -26,12 +26,12 @@ type outputCommitteeVerifierDeployAdapter struct {
 	deployerKeyOwned *bool
 }
 
-func (a *outputCommitteeVerifierDeployAdapter) DeployCommitteeVerifier() *operations.Sequence[adapters.CommitteeVerifierDeployInput, adapters.CommitteeVerifierDeployOutput, cldf_chain.BlockChains] {
+func (a *outputCommitteeVerifierDeployAdapter) DeployCommitteeVerifier() *operations.Sequence[adapters.CommitteeVerifierDeployInput, adapters.CommitteeVerifierDeployOutput, cldfchain.BlockChains] {
 	return operations.NewSequence(
 		"stub-deploy-committee-verifier-with-output",
 		semver.MustParse("1.0.0"),
 		"stub sequence returning a fixed deploy output",
-		func(_ operations.Bundle, _ cldf_chain.BlockChains, in adapters.CommitteeVerifierDeployInput) (adapters.CommitteeVerifierDeployOutput, error) {
+		func(_ operations.Bundle, _ cldfchain.BlockChains, in adapters.CommitteeVerifierDeployInput) (adapters.CommitteeVerifierDeployOutput, error) {
 			owned := in.DeployerKeyOwned
 			a.deployerKeyOwned = &owned
 			return a.out, nil

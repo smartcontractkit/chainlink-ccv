@@ -12,7 +12,7 @@ import (
 	mcmstypes "github.com/smartcontractkit/mcms/types"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
@@ -45,7 +45,7 @@ var stubRemoveRemotePoolSequence = operations.NewSequence(
 	"stub-remove-remote-pool",
 	semver.MustParse("1.0.0"),
 	"stub sequence used by RemoveRemotePool changeset tests",
-	func(_ operations.Bundle, _ cldf_chain.BlockChains, in adapters.RemoveRemotePoolInput) (adapters.RemoveRemotePoolOutput, error) {
+	func(_ operations.Bundle, _ cldfchain.BlockChains, in adapters.RemoveRemotePoolInput) (adapters.RemoveRemotePoolOutput, error) {
 		stubRemoveRemotePoolCalls++
 		stubRemoveRemotePoolGotAddr = in.RemotePoolAddress
 		if stubRemoveRemotePoolErr != nil {
@@ -55,7 +55,7 @@ var stubRemoveRemotePoolSequence = operations.NewSequence(
 	},
 )
 
-func (s *stubTokenPoolOnchainAdapter) RemoveRemotePool() *operations.Sequence[adapters.RemoveRemotePoolInput, adapters.RemoveRemotePoolOutput, cldf_chain.BlockChains] {
+func (s *stubTokenPoolOnchainAdapter) RemoveRemotePool() *operations.Sequence[adapters.RemoveRemotePoolInput, adapters.RemoveRemotePoolOutput, cldfchain.BlockChains] {
 	return stubRemoveRemotePoolSequence
 }
 

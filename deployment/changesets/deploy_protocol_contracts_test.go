@@ -11,7 +11,7 @@ import (
 
 	ccipchangesets "github.com/smartcontractkit/chainlink-ccip/deployment/utils/changesets"
 	mcmsutil "github.com/smartcontractkit/chainlink-ccip/deployment/utils/mcms"
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
@@ -29,12 +29,12 @@ var stubProtocolContractsDeploySequence = operations.NewSequence(
 	"stub-deploy-protocol-contracts",
 	semver.MustParse("1.0.0"),
 	"stub sequence used only by validation tests",
-	func(_ operations.Bundle, _ cldf_chain.BlockChains, _ adapters.ProtocolContractsDeployInput) (adapters.ProtocolContractsDeployOutput, error) {
+	func(_ operations.Bundle, _ cldfchain.BlockChains, _ adapters.ProtocolContractsDeployInput) (adapters.ProtocolContractsDeployOutput, error) {
 		return adapters.ProtocolContractsDeployOutput{}, nil
 	},
 )
 
-func (s *stubProtocolContractsDeployAdapter) DeployProtocolContracts() *operations.Sequence[adapters.ProtocolContractsDeployInput, adapters.ProtocolContractsDeployOutput, cldf_chain.BlockChains] {
+func (s *stubProtocolContractsDeployAdapter) DeployProtocolContracts() *operations.Sequence[adapters.ProtocolContractsDeployInput, adapters.ProtocolContractsDeployOutput, cldfchain.BlockChains] {
 	return stubProtocolContractsDeploySequence
 }
 

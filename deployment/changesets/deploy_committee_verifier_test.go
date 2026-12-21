@@ -11,7 +11,7 @@ import (
 
 	ccipchangesets "github.com/smartcontractkit/chainlink-ccip/deployment/utils/changesets"
 	mcmsutil "github.com/smartcontractkit/chainlink-ccip/deployment/utils/mcms"
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
@@ -30,12 +30,12 @@ var stubDeploySequence = operations.NewSequence(
 	"stub-deploy-committee-verifier",
 	semver.MustParse("1.0.0"),
 	"stub sequence used only by validation tests",
-	func(_ operations.Bundle, _ cldf_chain.BlockChains, _ adapters.CommitteeVerifierDeployInput) (adapters.CommitteeVerifierDeployOutput, error) {
+	func(_ operations.Bundle, _ cldfchain.BlockChains, _ adapters.CommitteeVerifierDeployInput) (adapters.CommitteeVerifierDeployOutput, error) {
 		return adapters.CommitteeVerifierDeployOutput{}, nil
 	},
 )
 
-func (s *stubDeployAdapter) DeployCommitteeVerifier() *operations.Sequence[adapters.CommitteeVerifierDeployInput, adapters.CommitteeVerifierDeployOutput, cldf_chain.BlockChains] {
+func (s *stubDeployAdapter) DeployCommitteeVerifier() *operations.Sequence[adapters.CommitteeVerifierDeployInput, adapters.CommitteeVerifierDeployOutput, cldfchain.BlockChains] {
 	return stubDeploySequence
 }
 
