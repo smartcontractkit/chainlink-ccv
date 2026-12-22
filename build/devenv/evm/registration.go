@@ -360,17 +360,16 @@ func registerTokenAdapters() {
 }
 
 // NewCLDFProviderFactory returns a CLDF provider factory for EVM blockchains.
-// NewCLDFProviderFactory returns a CLDF provider factory for EVM blockchains.
 func NewCLDFProviderFactory() func(context.Context, *blockchain.Input) (cldfchain.BlockChain, uint64, error) {
-        return func(ctx context.Context, b *blockchain.Input) (cldfchain.BlockChain, uint64, error) {
-                txTimeout := txConfirmTimeoutDefault
-                if v := os.Getenv(txConfirmTimeoutEnvVar); v != "" {
-                        d, err := time.ParseDuration(v)
-                        if err != nil {
-                                return nil, 0, fmt.Errorf("parse %s=%q: %w", txConfirmTimeoutEnvVar, v, err)
-                        }
-                        txTimeout = d
-                }
+	return func(ctx context.Context, b *blockchain.Input) (cldfchain.BlockChain, uint64, error) {
+		txTimeout := txConfirmTimeoutDefault
+		if v := os.Getenv(txConfirmTimeoutEnvVar); v != "" {
+			d, err := time.ParseDuration(v)
+			if err != nil {
+				return nil, 0, fmt.Errorf("parse %s=%q: %w", txConfirmTimeoutEnvVar, v, err)
+			}
+			txTimeout = d
+		}
 		chainID := b.Out.ChainID
 		rpcWSURL := b.Out.Nodes[0].ExternalWSUrl
 		rpcHTTPURL := b.Out.Nodes[0].ExternalHTTPUrl
