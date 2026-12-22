@@ -107,10 +107,11 @@ func (tc *tokenTransferV3TestCase) Run(ctx context.Context) (res tcapi.RunResult
 	}
 	sentTimeout := tc.args.Run.SentTimeout(tcapi.DefaultSentTimeout)
 	execTimeout := tc.args.Run.ExecTimeout(tcapi.DefaultExecTimeout)
+	// The message receiver stays the resolved contract receiver even when a
+	// separate token receiver is set: it is a valid, deliverable receiver on
+	// every destination family (sibling cases already exercise it), while a
+	// zero-filled dummy is a valid receiver form only on some.
 	msgReceiver := tc.receiver
-	if tc.args.Send.TokenReceiverParams != nil {
-		msgReceiver = make([]byte, len(tc.receiver))
-	}
 
 	sentEvt, sentTxHash, err := tcapi.SendV3Message(ctx, v3Src, v3Dst,
 		cciptestinterfaces.MessageFields{
