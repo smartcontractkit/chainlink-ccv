@@ -14,7 +14,7 @@ import (
 	chainsel "github.com/smartcontractkit/chain-selectors"
 	mcmstypes "github.com/smartcontractkit/mcms/types"
 
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	cldfevm "github.com/smartcontractkit/chainlink-deployments-framework/chain/evm"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
@@ -842,12 +842,12 @@ func registerFullEVMAdapters(a *stubFullAdapter) {
 	adapters.GetExecutorRegistry().Register(chainsel.FamilyEVM, a)
 }
 
-func newTestBlockChains(selectors []uint64) cldf_chain.BlockChains {
-	chains := make(map[uint64]cldf_chain.BlockChain, len(selectors))
+func newTestBlockChains(selectors []uint64) cldfchain.BlockChains {
+	chains := make(map[uint64]cldfchain.BlockChain, len(selectors))
 	for _, sel := range selectors {
 		chains[sel] = cldfevm.Chain{Selector: sel}
 	}
-	return cldf_chain.NewBlockChains(chains)
+	return cldfchain.NewBlockChains(chains)
 }
 
 // newTestEnvForApply builds a deployment.Environment with all the infrastructure needed for

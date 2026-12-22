@@ -7,7 +7,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	chainsel "github.com/smartcontractkit/chain-selectors"
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	mcmstypes "github.com/smartcontractkit/mcms/types"
+
+	ccipchangesets "github.com/smartcontractkit/chainlink-ccip/deployment/utils/changesets"
+	mcmsutil "github.com/smartcontractkit/chainlink-ccip/deployment/utils/mcms"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
@@ -26,17 +30,18 @@ var stubDeploySequence = operations.NewSequence(
 	"stub-deploy-committee-verifier",
 	semver.MustParse("1.0.0"),
 	"stub sequence used only by validation tests",
-	func(_ operations.Bundle, _ cldf_chain.BlockChains, _ adapters.CommitteeVerifierDeployInput) (adapters.CommitteeVerifierDeployOutput, error) {
+	func(_ operations.Bundle, _ cldfchain.BlockChains, _ adapters.CommitteeVerifierDeployInput) (adapters.CommitteeVerifierDeployOutput, error) {
 		return adapters.CommitteeVerifierDeployOutput{}, nil
 	},
 )
 
-func (s *stubDeployAdapter) DeployCommitteeVerifier() *operations.Sequence[adapters.CommitteeVerifierDeployInput, adapters.CommitteeVerifierDeployOutput, cldf_chain.BlockChains] {
+func (s *stubDeployAdapter) DeployCommitteeVerifier() *operations.Sequence[adapters.CommitteeVerifierDeployInput, adapters.CommitteeVerifierDeployOutput, cldfchain.BlockChains] {
 	return stubDeploySequence
 }
 
 func registerDeployAdapter() {
 	adapters.GetCommitteeVerifierDeployRegistry().Register(chainsel.FamilyEVM, &stubDeployAdapter{})
+	ccipchangesets.GetRegistry().RegisterMCMSReader(chainsel.FamilyEVM, stubMCMSReader{})
 }
 
 func newDeployTestEnv(selectors []uint64) deployment.Environment {
@@ -61,6 +66,7 @@ func validInput(selectors []uint64) DeployCommitteeVerifierInput {
 		DefaultCfg: DeployCommitteeVerifierPerChainCfg{
 			DeployerContract: "0x0000000000000000000000000000000000000FAC",
 		},
+		MCMS: &mcmsutil.Input{TimelockAction: mcmstypes.TimelockActionSchedule},
 	}
 }
 

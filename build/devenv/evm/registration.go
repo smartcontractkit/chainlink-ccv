@@ -19,7 +19,7 @@ import (
 	"github.com/testcontainers/testcontainers-go"
 
 	chainsel "github.com/smartcontractkit/chain-selectors"
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	cldf_evm_provider "github.com/smartcontractkit/chainlink-deployments-framework/chain/evm/provider"
 	"github.com/smartcontractkit/chainlink-deployments-framework/chain/evm/provider/rpcclient"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
@@ -360,8 +360,8 @@ func registerTokenAdapters() {
 }
 
 // NewCLDFProviderFactory returns a CLDF provider factory for EVM blockchains.
-func NewCLDFProviderFactory() func(context.Context, *blockchain.Input) (cldf_chain.BlockChain, uint64, error) {
-	return func(ctx context.Context, b *blockchain.Input) (cldf_chain.BlockChain, uint64, error) {
+func NewCLDFProviderFactory() func(context.Context, *blockchain.Input) (cldfchain.BlockChain, uint64, error) {
+	return func(ctx context.Context, b *blockchain.Input) (cldfchain.BlockChain, uint64, error) {
 		txTimeout := txConfirmTimeoutDefault
 		if v := os.Getenv(txConfirmTimeoutEnvVar); v != "" {
 			d, err := time.ParseDuration(v)
