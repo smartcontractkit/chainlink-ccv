@@ -13,6 +13,7 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-common/pkg/utils/tests"
 )
 
 type mockHealthyComponent struct {
@@ -108,7 +109,7 @@ func TestManager_HTTPServerBindFailure(t *testing.T) {
 
 			require.Eventually(t, func() bool {
 				return m.CheckReadiness(t.Context()).Status == status
-			}, time.Second, 10*time.Millisecond)
+			}, tests.WaitTimeout(t), 10*time.Millisecond)
 			body := m.CheckReadiness(t.Context())
 			require.Equal(t, code, body.StatusCode())
 			require.Len(t, body.Services, 1)

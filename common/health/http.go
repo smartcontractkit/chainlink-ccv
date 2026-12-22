@@ -38,8 +38,10 @@ func (s *ObservedServer) Start() {
 func (*ObservedServer) Name() string { return "app.HTTPServer" }
 
 func (s *ObservedServer) Ready() error {
-	err, _ := s.failure.Load().(error)
-	return err
+	if err, ok := s.failure.Load().(error); ok {
+		return err
+	}
+	return nil
 }
 
 func (s *ObservedServer) HealthReport() map[string]error {
