@@ -44,7 +44,6 @@ type MetricsRecorder struct {
 
 	manager  *Manager
 	interval time.Duration
-	attrs    attribute.Set
 
 	health metric.Int64Gauge
 	uptime metric.Float64Counter
@@ -52,8 +51,7 @@ type MetricsRecorder struct {
 
 // NewMetricsRecorder creates the instruments on the global Beholder meter, which is a noop client
 // until telemetry is configured, so this is safe when Beholder is disabled.
-// Health and uptime default to layer=app; a caller-supplied layer overrides it.
-func NewMetricsRecorder(lggr logger.Logger, manager *Manager, attrs ...attribute.KeyValue) (*MetricsRecorder, error) {
+func NewMetricsRecorder(lggr logger.Logger, manager *Manager) (*MetricsRecorder, error) {
 	meter := beholder.GetMeter()
 
 	healthGauge, err := meter.Int64Gauge(healthInstrument,
@@ -66,11 +64,9 @@ func NewMetricsRecorder(lggr logger.Logger, manager *Manager, attrs ...attribute
 	if err != nil {
 		return nil, err
 	}
-	attrs = append([]attribute.KeyValue{attribute.String("layer", "app")}, attrs...)
 	r := &MetricsRecorder{
 		manager:  manager,
 		interval: metricsInterval,
-		attrs:    attribute.NewSet(attrs...),
 		health:   healthGauge,
 		uptime:   uptime,
 	}
@@ -120,12 +116,11 @@ func (r *MetricsRecorder) start(ctx context.Context) error {
 
 // record writes one value per registered component and accumulates uptime.
 func (r *MetricsRecorder) record(ctx context.Context) {
-	attrs := metric.WithAttributeSet(r.attrs)
 	for _, component := range r.manager.CheckReadiness(ctx).Services {
-		r.health.Record(ctx, healthStatusValue(component.Status), attrs,
+		r.health.Record(ctx, healthStatusValue(component.Status),
 			metric.WithAttributes(attribute.String(serviceIDAttribute, component.Name)))
 	}
-	r.uptime.Add(ctx, r.interval.Seconds(), attrs, buildAttributes)
+	r.uptime.Add(ctx, r.interval.Seconds(), buildAttributes)
 }
 
 // healthStatusValue maps readiness onto the two-valued health metric. Degraded counts as healthy:

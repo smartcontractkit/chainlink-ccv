@@ -21,6 +21,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/utils/tests"
 
 	"github.com/smartcontractkit/chainlink-ccv/bootstrap"
+	"github.com/smartcontractkit/chainlink-ccv/common/health"
 	"github.com/smartcontractkit/chainlink-ccv/pkg/chainaccess"
 	"github.com/smartcontractkit/chainlink-ccv/protocol"
 	"github.com/smartcontractkit/chainlink-ccv/verifier/pkg/admin"
@@ -192,10 +193,12 @@ func startServingSpec(t *testing.T, f *factory, reg chainaccess.Registry, port i
 	require.NoError(t, err)
 	// Top-level TOML keys must precede the spec's tables.
 	spec := fmt.Sprintf("signer_address = %q\nhttp_listen_port = %d\n", commit.AutoSignerAddress, port) + chainSpec
+	lggr := logger.Test(t)
 	return f.Start(ctx, bootstrap.JobSpec{AppConfig: spec}, bootstrap.ServiceDeps{
-		Logger:   logger.Test(t),
-		Keystore: ks,
-		Registry: reg,
+		Logger:        lggr,
+		HealthManager: health.NewManager(lggr),
+		Keystore:      ks,
+		Registry:      reg,
 	})
 }
 

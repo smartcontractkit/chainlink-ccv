@@ -61,7 +61,6 @@ type factory struct {
 	aggregatorWriter *storageaccess.FanOutWriter
 	heartbeatClient  heartbeatclient.HeartbeatSender
 	adminStop        func()
-	healthRecorder   *health.MetricsRecorder
 
 	// db is the verifier database, opened in Start and closed last in Stop.
 	dbMu sync.Mutex
@@ -525,22 +524,8 @@ func (f *factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 		lggr.Infow("Verifier ID: %s\n", coordinatorConfig.VerifierID)
 	})
 
-	healthManager := health.NewManager(lggr)
-	healthManager.Register(coordinator)
-	healthManager.Register(startupSkips)
-	for _, reporter := range deps.HealthReporters {
-		healthManager.Register(reporter)
-	}
-	health.RegisterOn(healthManager, router)
-
-	recorder, err := health.NewMetricsRecorder(lggr, healthManager)
-	if err != nil {
-		return fmt.Errorf("failed to create health metrics recorder: %w", err)
-	}
-	if err := recorder.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start health metrics recorder: %w", err)
-	}
-	f.healthRecorder = recorder
+	deps.RegisterHealth(coordinator, health.NotReady)
+	deps.RegisterHealth(startupSkips, health.NotReady)
 
 	router.GET("/stats", func(c *gin.Context) {
 		stats := fanOutWriter.GetStats()
@@ -561,12 +546,9 @@ func (f *factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 		ReadTimeout:  10 * time.Second,
 		WriteTimeout: 10 * time.Second,
 	}
-	go func() {
-		lggr.Infow("🌐 HTTP server starting", "port", listenPort)
-		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			lggr.Errorw("HTTP server error", "error", err)
-		}
-	}()
+	apiServer := health.NewObservedServer(f.lggr, server)
+	deps.RegisterHealth(apiServer, health.Degraded)
+	apiServer.Start()
 
 	f.server = server
 	f.coordinator = coordinator
@@ -596,13 +578,6 @@ func (f *factory) MetricViews() []sdkmetric.View {
 // Stop implements [bootstrap.ServiceFactory].
 func (f *factory) Stop(ctx context.Context) error {
 	var allErrors error
-	if f.healthRecorder != nil {
-		if err := f.healthRecorder.Close(); err != nil {
-			f.lggr.Errorw("Health metrics recorder close error", "error", err)
-			allErrors = errors.Join(allErrors, err)
-		}
-		f.healthRecorder = nil
-	}
 	// Stop HTTP server. Stop is routinely called with an already-canceled context (process
 	// teardown, failed Start). Shutdown would then return that context error immediately
 	// without draining in-flight requests, so drop the caller's cancellation and bound the

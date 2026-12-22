@@ -3,8 +3,10 @@ package health
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 	"go.uber.org/zap/zapcore"
@@ -90,6 +92,35 @@ func TestManager_RegisterDistinctNames(t *testing.T) {
 	require.Empty(t, logs.All(), "distinct names must not log")
 }
 
+func TestManager_HTTPServerBindFailure(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, listener.Close()) })
+
+	for status, code := range map[ReadinessStatus]int{Degraded: http.StatusOK, NotReady: http.StatusServiceUnavailable} {
+		t.Run(string(status), func(t *testing.T) {
+			m := NewManager(logger.Test(t))
+			server := &http.Server{Addr: listener.Addr().String(), ReadHeaderTimeout: time.Second}
+			t.Cleanup(func() { require.NoError(t, server.Close()) })
+			observed := NewObservedServer(logger.Test(t), server)
+			m.Register(WithCriticality(observed, status))
+			observed.Start()
+
+			require.Eventually(t, func() bool {
+				return m.CheckReadiness(t.Context()).Status == status
+			}, time.Second, 10*time.Millisecond)
+			body := m.CheckReadiness(t.Context())
+			require.Equal(t, code, body.StatusCode())
+			require.Len(t, body.Services, 1)
+			require.Equal(t, "app.HTTPServer", body.Services[0].Name)
+			require.Contains(t, body.Services[0].Error, server.Addr)
+			require.Equal(t, Alive, m.CheckLiveness(t.Context()).Status)
+			m.Reset()
+			require.Equal(t, Ready, m.CheckReadiness(t.Context()).Status)
+		})
+	}
+}
+
 func TestManager_CheckLiveness(t *testing.T) {
 	manager := NewManager(logger.Nop())
 
@@ -130,4 +161,31 @@ func TestManager_CheckReadiness_MultipleHealthy(t *testing.T) {
 
 	require.Equal(t, Ready, response.Status)
 	require.Len(t, response.Services, 2)
+}
+
+type readyDegradedReporter struct {
+	ready, degraded error
+}
+
+func (r readyDegradedReporter) Name() string                   { return "rd" }
+func (r readyDegradedReporter) Ready() error                   { return r.ready }
+func (r readyDegradedReporter) Degraded() error                { return r.degraded }
+func (r readyDegradedReporter) HealthReport() map[string]error { return nil }
+
+func TestWithCriticality(t *testing.T) {
+	readyErr, degradedErr := errors.New("ready failed"), errors.New("part down")
+
+	got := CheckServiceHealth(WithCriticality(readyDegradedReporter{ready: readyErr}, NotReady))
+	require.Equal(t, NotReady, got.Status)
+
+	got = CheckServiceHealth(WithCriticality(readyDegradedReporter{ready: readyErr}, Degraded))
+	require.Equal(t, Degraded, got.Status)
+	require.Contains(t, got.Error, "ready failed")
+
+	got = CheckServiceHealth(WithCriticality(readyDegradedReporter{degraded: degradedErr}, Degraded))
+	require.Equal(t, Degraded, got.Status, "own Degraded must stay visible")
+	require.Contains(t, got.Error, "part down")
+
+	got = CheckServiceHealth(WithCriticality(readyDegradedReporter{}, Degraded))
+	require.Equal(t, Ready, got.Status)
 }

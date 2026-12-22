@@ -15,6 +15,7 @@ import (
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 
 	"github.com/smartcontractkit/chainlink-ccv/bootstrap"
+	"github.com/smartcontractkit/chainlink-ccv/common/health"
 	executorsvc "github.com/smartcontractkit/chainlink-ccv/executor"
 	"github.com/smartcontractkit/chainlink-ccv/executor/pkg/monitoring"
 	"github.com/smartcontractkit/chainlink-ccv/internal/mocks"
@@ -210,7 +211,7 @@ func TestFactory_Stop_Idempotent(t *testing.T) {
 func TestFactory_Start_InvalidTOML(t *testing.T) {
 	f := NewFactory()
 	spec := bootstrap.JobSpec{AppConfig: "not valid toml =="}
-	err := f.Start(context.Background(), spec, bootstrap.ServiceDeps{})
+	err := f.Start(context.Background(), spec, bootstrap.ServiceDeps{HealthManager: health.NewManager(logger.Test(t))})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to decode executor config")
 }
@@ -219,7 +220,7 @@ func TestFactory_Start_EmptyConfig(t *testing.T) {
 	// Empty TOML is valid; validation fails because required fields are absent.
 	f := NewFactory()
 	spec := bootstrap.JobSpec{AppConfig: ""}
-	err := f.Start(context.Background(), spec, bootstrap.ServiceDeps{})
+	err := f.Start(context.Background(), spec, bootstrap.ServiceDeps{HealthManager: health.NewManager(logger.Test(t))})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to normalize executor config")
 }
@@ -243,7 +244,7 @@ executor_pool        = ["test-executor"]
 	require.NoError(t, err)
 
 	f := NewFactory()
-	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg})
+	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg, HealthManager: health.NewManager(lggr)})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to validate chainlink executor")
 }
@@ -270,7 +271,7 @@ executor_pool = ["other-executor"]
 	require.NoError(t, err)
 
 	f := NewFactory()
-	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg})
+	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg, HealthManager: health.NewManager(lggr)})
 	require.ErrorContains(t, err, "failed to create leader elector")
 }
 
@@ -293,7 +294,7 @@ executor_pool        = ["test-executor"]
 	require.NoError(t, err)
 
 	f := NewFactory()
-	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg})
+	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg, HealthManager: health.NewManager(lggr)})
 	require.Error(t, err)
 	// The skipped chain leaves the executor pool empty, and the leader elector is created before the executor.
 	assert.Contains(t, err.Error(), "failed to create leader elector")
@@ -319,7 +320,7 @@ executor_pool        = ["test-executor"]
 	require.NoError(t, err)
 
 	f := NewFactory()
-	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg})
+	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg, HealthManager: health.NewManager(lggr)})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to validate chainlink executor")
 }
@@ -345,7 +346,7 @@ executor_pool        = ["test-executor", "test-executor"]
 	require.NoError(t, err)
 
 	f := NewFactory()
-	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg})
+	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg, HealthManager: health.NewManager(lggr)})
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "failed to create leader elector")
 }
@@ -386,7 +387,7 @@ execution_interval   = "1s"
 	require.NoError(t, err)
 
 	f := NewFactory()
-	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg})
+	err = f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg, HealthManager: health.NewManager(lggr)})
 	require.NoError(t, err)
 	require.NoError(t, f.Stop(context.Background()))
 }

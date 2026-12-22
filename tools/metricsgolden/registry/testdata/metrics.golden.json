@@ -615,7 +615,6 @@
       "unit": "",
       "description": "Health status by service",
       "labels": [
-        "layer",
         "service_id"
       ]
     },
@@ -626,7 +625,6 @@
       "description": "Uptime of the service in seconds",
       "labels": [
         "commit",
-        "layer",
         "version"
       ]
     },
