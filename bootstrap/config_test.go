@@ -565,17 +565,14 @@ func TestConfig_validate(t *testing.T) {
 		})
 	}
 
-	// In local mode the infra bundle is not required; only local_app_config_path must be set.
 	t.Run("monitoring + local_app_config_path (local mode) is valid", func(t *testing.T) {
-		cfg := &Config{NonSecretConfig: NonSecretConfig{LocalAppConfigPath: "/etc/app.toml", Monitoring: validBeholderMonitoring()}}
+		cfg := &Config{NonSecretConfig: NonSecretConfig{Server: ServerConfig{ListenPort: 9988}, LocalAppConfigPath: "/etc/app.toml", Monitoring: validBeholderMonitoring()}}
 		require.NoError(t, cfg.validate(AppConfigModeLocal))
 	})
 
-	// Local mode does not require the infra bundle: a config with only local_app_config_path passes
-	// (the keystore is initialized only when [db]+[keystore] are present).
-	t.Run("local mode ignores missing infra (no error)", func(t *testing.T) {
+	t.Run("local mode requires a bootstrap port", func(t *testing.T) {
 		cfg := &Config{NonSecretConfig: NonSecretConfig{LocalAppConfigPath: "/etc/app.toml"}}
-		require.NoError(t, cfg.validate(AppConfigModeLocal))
+		require.ErrorContains(t, cfg.validate(AppConfigModeLocal), "listen_port")
 	})
 
 	// Symmetric guard: the same empty infra config in JD mode DOES fail, naming the missing
@@ -589,26 +586,23 @@ func TestConfig_validate(t *testing.T) {
 	})
 }
 
-// TestConfig_validate_LocalMode covers local-mode validation: local_app_config_path is required, but
-// the infra bundle (jd/db/keystore/server/chains) is not — a signing service supplies [db]+[keystore]
-// and the keystore is initialized only when both are present, while the token verifier omits them.
 func TestConfig_validate_LocalMode(t *testing.T) {
 	t.Parallel()
 
 	validKeystore := KeystoreConfig{Password: "secret"}
 	validDB := DBConfig{URL: "postgres://localhost:5432/mydb"}
-	localPath := NonSecretConfig{LocalAppConfigPath: "/etc/app.toml"}
+	localPath := NonSecretConfig{Server: ServerConfig{ListenPort: 9988}, LocalAppConfigPath: "/etc/app.toml"}
 
-	t.Run("local_app_config_path + keystore + db is valid (no jd, no server)", func(t *testing.T) {
+	t.Run("local_app_config_path + keystore + db is valid (no jd)", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{NonSecretConfig: localPath, Secrets: Secrets{Keystore: validKeystore, DB: validDB}}
 		require.NoError(t, cfg.validate(AppConfigModeLocal))
 	})
 
-	t.Run("local_app_config_path only is valid (keystore-less service like the token verifier)", func(t *testing.T) {
+	t.Run("local mode without a keystore", func(t *testing.T) {
 		t.Parallel()
 		cfg := &Config{NonSecretConfig: localPath}
-		require.NoError(t, cfg.validate(AppConfigModeLocal), "local mode must not require any infra section")
+		require.NoError(t, cfg.validate(AppConfigModeLocal))
 	})
 
 	t.Run("missing local_app_config_path fails naming it", func(t *testing.T) {

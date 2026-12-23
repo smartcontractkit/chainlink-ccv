@@ -76,7 +76,8 @@ This document adapts the CL-to-standalone cutover for staging, where one team do
     `failed_chains`). Once a job starts, per-chain reader/writer resolution failures are logged
     and tolerated as long as at least one chain starts (`cmd/verifier/servicefactory.go`,
     `cmd/executor/service.go`, PRs #1496/#1497/#1507), reporting `"status": "degraded"` with
-    per-component details on the app server's `/health` (8100 verifier, 8101 executor; PR #1476).
+    per-component details on bootstrap `/health/ready` (9988). Images built before PR #1672 report
+    this on the app server's `/health` instead (8100 verifier, 8101 executor; PR #1476).
 
 ## Hard rules (from the runbook)
 
@@ -343,7 +344,7 @@ Both processes take their file locations from env vars (`BOOTSTRAPPER_CONFIG_PAT
   setup (including the key import), and the JD lifecycle start, which also starts a cached job
   synchronously on a restart (`startWithJDLifecycle`). A `startupProbe` (30 × 5s) covers that boot
   before liveness takes over. Bootstrap `/health` is a static 200; after step 9 the real signal
-  is the app server's `/health`.
+  is bootstrap `/health/ready`, or the app server's `/health` on images built before PR #1672.
 - `strategy: Recreate`. A rolling update starts the new pod before the old one stops, which for a
   short window would run two verifiers on one signing key and CSA identity, or two executors
   racing on one transmitter key's nonces.
@@ -791,7 +792,7 @@ port-forward with curl from your workstation.
 ```sh
 kubectl --context $CTX -n $NS port-forward deploy/$VER 9988:9988 & PF=$!
 sleep 2
-curl -s http://localhost:9988/health   # verifier {"status":"ok"}
+curl -s http://localhost:9988/health   # verifier {"status":"alive"}, or "ok" before PR #1672
 kill $PF
 kubectl --context $CTX -n $NS port-forward deploy/$EXE 9988:9988 & PF=$!
 sleep 2
@@ -970,20 +971,19 @@ start:
 
 ```sh
 kubectl --context $CTX -n $NS logs deploy/$VER | grep -i signer_address    # must print nothing
-kubectl --context $CTX -n $NS port-forward deploy/$VER 8100:8100 & PF1=$!
-kubectl --context $CTX -n $NS port-forward deploy/$EXE 8101:8101 & PF2=$!
-kubectl --context $CTX -n $NS port-forward deploy/$VER 9988:9988 & PF3=$!
+kubectl --context $CTX -n $NS port-forward deploy/$VER 9988:9988 & PF1=$!
+kubectl --context $CTX -n $NS port-forward deploy/$EXE 9989:9988 & PF2=$!
 sleep 2
-curl -s http://localhost:8100/health    # verifier: "status":"ready", or "degraded" naming what is not
-curl -s http://localhost:8101/health    # executor: see below
-curl -s http://localhost:9988/ready     # verifier bootstrap: now 200
-kill $PF1 $PF2 $PF3
+curl -s http://localhost:9988/health/ready    # verifier: "status":"ready", or "degraded" naming what is not
+curl -s http://localhost:9989/health/ready    # executor: see below
+curl -s http://localhost:9988/ready           # verifier job started: now 200
+kill $PF1 $PF2
 ```
 
 The executor job also lists `canton-devnet` and `solana-devnet` as destinations, and this process
 has no config for non-EVM chains. So `ready`, or `degraded` naming only those two, is the expected
-result; anything else degraded is a finding. On images built from #1521 on, the bootstrap server
-also answers `/health/live` and `/health/ready` on 9988.
+result; anything else degraded is a finding. On images built before PR #1672, `/health/ready` does
+not list components: read `/health` on the app ports instead (8100 verifier, 8101 executor).
 
 The generic `jd_propose_job` path delivers the job but does not canonicalize its saved metadata.
 After the executor approves it, run `jd_reconcile_jobs` with the node ID returned by step 7 and the

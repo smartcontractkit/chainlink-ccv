@@ -26,9 +26,7 @@ const (
 	IndexerQueryLimitMax             = 10000
 )
 
-// httpListenPortMax is the highest valid TCP port. Values above it are rejected at validation
-// time instead of failing the listener bind in the HTTP server goroutine, which would leave the
-// executor running without /health.
+// httpListenPortMax is the highest valid TCP port.
 const httpListenPortMax = 65535
 
 const (
@@ -90,9 +88,9 @@ type Configuration struct {
 	// WorkerCount is the number of concurrent workers processing messages.
 	// Defaults to 100.
 	WorkerCount int `toml:"worker_count"`
-	// HTTPListenPort is the port the executor's own HTTP server (/health) listens on.
-	// Defaults to 8101. Inert in CL mode, which serves its own API.
-	// Omitted from marshaled job specs when unset so CL-mode specs are unchanged.
+	// HTTPListenPort configures the standalone executor HTTP server (default 8101).
+	// Bootstrap serves health on its own port.
+	// Ignored in CL mode and omitted from job specs when unset.
 	HTTPListenPort int `toml:"http_listen_port,omitempty"`
 }
 

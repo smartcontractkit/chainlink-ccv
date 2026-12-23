@@ -23,7 +23,7 @@ func TestRateLimitingAppliedToVerificationsEndpoint(t *testing.T) {
 	// Set up fake monitoring
 	mon := monitoring.NewFakeVerifierMonitoring()
 
-	router, _ := NewHTTPAPI(lggr, ccvReader, nil, mon)
+	router := NewHTTPAPI(lggr, ccvReader, mon)
 
 	// Use a valid messageID format (64 hex chars with 0x prefix)
 	validMessageID := "0x1234567890abcdef1234567890abcdef1234567890abcdef1234567890abcdef"
@@ -44,27 +44,4 @@ func TestRateLimitingAppliedToVerificationsEndpoint(t *testing.T) {
 	require.NoError(t, err)
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusTooManyRequests, w.Code, "Request should be rate limited after 10 requests")
-}
-
-func TestHealthEndpointsNotRateLimited(t *testing.T) {
-	lggr := logger.Test(t)
-
-	// Set up in-memory storage
-	inmemoryStorage := storage.NewInMemory()
-	ccvReader := storage.NewCCVReader(inmemoryStorage)
-
-	// Set up fake monitoring
-	mon := monitoring.NewFakeVerifierMonitoring()
-
-	router, _ := NewHTTPAPI(lggr, ccvReader, nil, mon)
-
-	// Health endpoints should not be rate limited
-	// Make 20 requests to verify no rate limiting
-	for i := range 20 {
-		w := httptest.NewRecorder()
-		req, err := http.NewRequest("GET", "/health/live", nil)
-		require.NoError(t, err)
-		router.ServeHTTP(w, req)
-		assert.Equal(t, http.StatusOK, w.Code, "Health request %d should succeed (no rate limiting)", i)
-	}
 }

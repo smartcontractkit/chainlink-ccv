@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/smartcontractkit/chainlink-ccv/bootstrap/keys"
+	"github.com/smartcontractkit/chainlink-ccv/common/health"
 	"github.com/smartcontractkit/chainlink-common/keystore"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
@@ -21,10 +22,8 @@ const (
 	GetKeyAddressesEndpoint  = "/keystore/reader/getaddresses"
 	HealthEndpoint           = "/health"
 	ApplicationReadyEndpoint = "/ready"
-	// LivenessEndpoint and ReadinessEndpoint are the standard probe paths from
-	// common/health, so JD-mode pods can use the same probes as the app server.
-	LivenessEndpoint  = "/health/live"
-	ReadinessEndpoint = "/health/ready"
+	LivenessEndpoint         = "/health/live"
+	ReadinessEndpoint        = "/health/ready"
 
 	// maxKeystoreRequestBodyBytes caps request bodies on the keystore reader endpoints.
 	maxKeystoreRequestBodyBytes = 1 << 20 // 1 MiB
@@ -41,6 +40,8 @@ type infoServer struct {
 
 	keyStore         keystore.Keystore
 	applicationReady *atomic.Bool
+	healthManager    *health.Manager
+	serveFailed      atomic.Bool
 }
 
 func newInfoServer(lggr logger.Logger, keyStore keystore.Keystore, listenPort int, applicationReady *atomic.Bool) *infoServer {
@@ -57,12 +58,14 @@ func (s *infoServer) Start(ctx context.Context) error {
 		s.lggr.Infow("Starting HTTP server", "listen_port", s.listenPort)
 
 		mux := http.NewServeMux()
-		mux.HandleFunc(GetKeysEndpoint, s.handleGetKeys)
-		mux.HandleFunc(GetKeyAddressesEndpoint, s.handleGetKeyAddresses)
-		mux.HandleFunc(HealthEndpoint, s.handleHealth)
+		if s.keyStore != nil {
+			mux.HandleFunc(GetKeysEndpoint, s.handleGetKeys)
+			mux.HandleFunc(GetKeyAddressesEndpoint, s.handleGetKeyAddresses)
+		}
+		mux.HandleFunc(HealthEndpoint, s.handleLiveness)
 		mux.HandleFunc(ApplicationReadyEndpoint, s.handleApplicationReady)
 		mux.HandleFunc(LivenessEndpoint, s.handleLiveness)
-		mux.HandleFunc(ReadinessEndpoint, s.handleApplicationReady)
+		mux.HandleFunc(ReadinessEndpoint, s.handleReadiness)
 
 		s.srv = &http.Server{
 			Addr:              fmt.Sprintf(":%d", s.listenPort),
@@ -75,6 +78,7 @@ func (s *infoServer) Start(ctx context.Context) error {
 
 		s.wg.Go(func() {
 			if err := s.srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+				s.serveFailed.Store(true)
 				s.lggr.Errorw("HTTP server error", "error", err)
 			}
 		})
@@ -83,11 +87,21 @@ func (s *infoServer) Start(ctx context.Context) error {
 	})
 }
 
-func (s *infoServer) handleHealth(w http.ResponseWriter, r *http.Request) {
-	s.lggr.Debugw("health request received")
+func (s *infoServer) Ready() error {
+	if s.serveFailed.Load() {
+		return errors.New("bootstrap info server failed to serve")
+	}
+	return s.StateMachine.Ready()
+}
+
+func (s *infoServer) handleReadiness(w http.ResponseWriter, r *http.Request) {
+	response := s.healthManager.CheckReadiness(r.Context())
+	if !s.applicationReady.Load() {
+		response.Status = health.NotReady
+	}
 	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusOK)
-	if err := json.NewEncoder(w).Encode(map[string]string{"status": "ok"}); err != nil {
+	w.WriteHeader(response.StatusCode())
+	if err := json.NewEncoder(w).Encode(response); err != nil {
 		s.lggr.Errorw("failed to encode health response", "error", err)
 	}
 }
