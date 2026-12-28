@@ -261,12 +261,11 @@ func (r *Service) initializeAndMonitor() {
 		startBlock, err := r.initializeStartBlock(attemptCtx)
 		attemptCancel()
 		if err == nil {
-			r.lastProcessedFinalizedBlock.Store(startBlock)
+			r.setProcessedFinalizedBlock(ctx, startBlock)
 			if loader, ok := r.sourceReader.(chainaccess.SourceLoader); ok {
 				loader.LoadFrom(startBlock)
 			}
 			r.startBlockInitialized.Store(true)
-			r.metrics().SetSourceReaderLastProcessedFinalizedBlock(ctx, int64(startBlock)) // #nosec G115 -- chain block heights are within int64 range
 			r.logger.Infow("Initialized start block", "block", startBlock)
 			break
 		}
@@ -558,7 +557,7 @@ func (r *Service) processEventCycle(ctx context.Context, latest, finalized *prot
 
 		// Only return early when no progress was made
 		if lastQueriedBlock == fromBlock {
-			r.setScannedThrough(blockBefore(fromBlock))
+			r.setScannedThrough(ctx, blockBefore(fromBlock))
 			return false
 		}
 	}
@@ -567,9 +566,9 @@ func (r *Service) processEventCycle(ctx context.Context, latest, finalized *prot
 
 	r.addToPendingQueueHandleReorg(tasks, fromBlock, lastQueriedBlock)
 	if lastQueriedBlock == 0 {
-		r.setScannedThrough(latest.Number)
+		r.setScannedThrough(ctx, latest.Number)
 	} else {
-		r.setScannedThrough(lastQueriedBlock)
+		r.setScannedThrough(ctx, lastQueriedBlock)
 	}
 
 	// Spans for pending tasks stay open here - sendReadyMessages reuses them
@@ -589,8 +588,7 @@ func (r *Service) processEventCycle(ctx context.Context, latest, finalized *prot
 	if lastQueriedBlock != 0 && lastQueriedBlock < newBlock {
 		newBlock = lastQueriedBlock
 	}
-	r.lastProcessedFinalizedBlock.Store(newBlock)
-	r.metrics().SetSourceReaderLastProcessedFinalizedBlock(ctx, int64(newBlock)) // #nosec G115 -- chain block heights are within int64 range
+	r.setProcessedFinalizedBlock(ctx, newBlock)
 
 	r.logger.Debugw("Processed block range",
 		"fromBlock", fromBlock,
@@ -600,10 +598,18 @@ func (r *Service) processEventCycle(ctx context.Context, latest, finalized *prot
 	return err == nil
 }
 
-func (r *Service) setScannedThrough(block uint64) {
+func (r *Service) setScannedThrough(ctx context.Context, block uint64) {
 	r.mu.Lock()
-	defer r.mu.Unlock()
 	r.scannedThrough = &block
+	r.mu.Unlock()
+	r.metrics().RecordSourceReaderBlock(ctx, monitoring.SourceReaderPositionLatestScanned, block)
+}
+
+// setProcessedFinalizedBlock moves the block the next scan starts from and records it.
+func (r *Service) setProcessedFinalizedBlock(ctx context.Context, block uint64) {
+	r.lastProcessedFinalizedBlock.Store(block)
+	r.metrics().SetSourceReaderLastProcessedFinalizedBlock(ctx, int64(block)) // #nosec G115 -- chain block heights are within int64 range
+	r.metrics().RecordSourceReaderBlock(ctx, monitoring.SourceReaderPositionFinalizedProcessed, block)
 }
 
 func blockBefore(block uint64) uint64 {
@@ -929,7 +935,7 @@ func (r *Service) confirmBlockHashesLocked(ctx context.Context, ready []verifier
 			confirmed = append(confirmed, task)
 		default:
 			unconfirmed = true
-			r.rescanFromLocked(task)
+			r.rescanFromLocked(ctx, task)
 		}
 	}
 	return confirmed, unconfirmed
@@ -937,7 +943,7 @@ func (r *Service) confirmBlockHashesLocked(ctx context.Context, ready []verifier
 
 // rescanFromLocked keeps a task whose block hash changed and moves the scan cursor below its block.
 // The next scan then finds the message in its current block or removes the task.
-func (r *Service) rescanFromLocked(task verifier.VerificationTask) {
+func (r *Service) rescanFromLocked(ctx context.Context, task verifier.VerificationTask) {
 	r.logger.Warnw("Block hash of a ready task changed, scanning its block again",
 		protocol.LogKeyMessageID, task.MessageID,
 		"blockNumber", task.BlockNumber)
@@ -945,10 +951,11 @@ func (r *Service) rescanFromLocked(task verifier.VerificationTask) {
 
 	rewindTo := blockBefore(task.BlockNumber)
 	if r.lastProcessedFinalizedBlock.Load() > rewindTo {
-		r.lastProcessedFinalizedBlock.Store(rewindTo)
+		r.setProcessedFinalizedBlock(ctx, rewindTo)
 	}
 	if r.scannedThrough == nil || *r.scannedThrough > rewindTo {
 		r.scannedThrough = &rewindTo
+		r.metrics().RecordSourceReaderBlock(ctx, monitoring.SourceReaderPositionLatestScanned, rewindTo)
 	}
 }
 
@@ -1258,6 +1265,8 @@ func (r *Service) writeCheckpoint(ctx context.Context, finalizedBlock uint64) {
 	}}); err != nil {
 		r.logger.Errorw("Failed to write checkpoint", "error", err, "finalizedBlock", finalizedBlock)
 	} else {
+		// Accepted by the chain status manager; the batcher may not have flushed it to the database yet.
+		r.metrics().RecordSourceReaderBlock(ctx, monitoring.SourceReaderPositionFinalizedCheckpoint, finalizedBlock)
 		r.logger.Debugw("Checkpoint advanced", "finalizedBlock", finalizedBlock)
 	}
 }

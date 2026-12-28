@@ -70,6 +70,17 @@ const (
 	SourceReaderStateFinalityBlocked = "finality_blocked"
 	SourceReaderStatePollError       = "poll_error"
 
+	// Head label values of verifier_source_chain_block.
+	SourceChainHeadLatest    = "latest"
+	SourceChainHeadSafe      = "safe"
+	SourceChainHeadFinalized = "finalized"
+
+	// Position label values of verifier_source_reader_block; the prefix names the head that bounds it.
+	SourceReaderPositionLatestScanned       = "latest_scanned"
+	SourceReaderPositionFinalizedProcessed  = "finalized_processed"
+	SourceReaderPositionFinalizedCheckpoint = "finalized_checkpoint"
+	SourceReaderPositionFinalizedSent       = "finalized_sent"
+
 	MessageFailureClassUnknown                     = "unknown"
 	MessageFailureClassUnsupportedMessageVersion   = "unsupported_message_version"
 	MessageFailureClassSourceChainNotConfigured    = "source_chain_not_configured"
@@ -136,6 +147,8 @@ type VerifierMetrics struct {
 	sourceChainLatestBlockGauge    metric.Int64Gauge
 	sourceChainFinalizedBlockGauge metric.Int64Gauge
 	sourceChainSafeBlockGauge      metric.Int64Gauge
+	sourceChainBlockGauge          metric.Int64Gauge
+	sourceReaderBlockGauge         metric.Int64Gauge
 	finalityViolated               metric.Int64Gauge
 	remoteChainCursed              metric.Int64Gauge
 	localChainGlobalCursed         metric.Int64Gauge
@@ -355,6 +368,22 @@ func InitMetrics() (*VerifierMetrics, error) {
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to register source chain safe block gauge: %w", err)
+	}
+
+	vm.sourceChainBlockGauge, err = beholder.GetMeter().Int64Gauge(
+		"verifier_source_chain_block",
+		metric.WithDescription("Source chain head block number, by head (latest, safe, finalized)"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to register source chain block gauge: %w", err)
+	}
+
+	vm.sourceReaderBlockGauge, err = beholder.GetMeter().Int64Gauge(
+		"verifier_source_reader_block",
+		metric.WithDescription("Source reader block position; the position prefix names the head that bounds it"),
+	)
+	if err != nil {
+		return nil, fmt.Errorf("failed to register source reader block gauge: %w", err)
 	}
 
 	vm.finalityViolated, err = beholder.GetMeter().Int64Gauge(
@@ -786,6 +815,16 @@ func (v *VerifierMetricLabeler) SetSourceReaderLastSuccessfulPollTimestamp(ctx c
 
 func (v *VerifierMetricLabeler) SetSourceReaderLastProcessedFinalizedBlock(ctx context.Context, blockNum int64) {
 	v.vm.sourceReaderLastProcessedFinalizedBlock.Record(ctx, blockNum, metric.WithAttributes(beholder.OtelAttributes(v.Labels).AsStringAttributes()...))
+}
+
+func (v *VerifierMetricLabeler) RecordSourceChainBlock(ctx context.Context, head string, blockNum uint64) {
+	attrs := append(beholder.OtelAttributes(v.Labels).AsStringAttributes(), attribute.String("head", head))
+	v.vm.sourceChainBlockGauge.Record(ctx, int64(blockNum), metric.WithAttributes(attrs...)) // #nosec G115 -- block heights are within int64 range
+}
+
+func (v *VerifierMetricLabeler) RecordSourceReaderBlock(ctx context.Context, position string, blockNum uint64) {
+	attrs := append(beholder.OtelAttributes(v.Labels).AsStringAttributes(), attribute.String("position", position))
+	v.vm.sourceReaderBlockGauge.Record(ctx, int64(blockNum), metric.WithAttributes(attrs...)) // #nosec G115 -- block heights are within int64 range
 }
 
 // ClassifyError maps known operational failures to a bounded Prometheus label value.

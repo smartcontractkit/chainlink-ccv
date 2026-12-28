@@ -875,6 +875,41 @@ func (_c *MockMetricLabeler_RecordReorgTrackedSeqNums_Call) RunAndReturn(run fun
 	return _c
 }
 
+// RecordSourceChainBlock provides a mock function with given fields: ctx, head, blockNum
+func (_m *MockMetricLabeler) RecordSourceChainBlock(ctx context.Context, head string, blockNum uint64) {
+	_m.Called(ctx, head, blockNum)
+}
+
+// MockMetricLabeler_RecordSourceChainBlock_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RecordSourceChainBlock'
+type MockMetricLabeler_RecordSourceChainBlock_Call struct {
+	*mock.Call
+}
+
+// RecordSourceChainBlock is a helper method to define mock.On call
+//   - ctx context.Context
+//   - head string
+//   - blockNum uint64
+func (_e *MockMetricLabeler_Expecter) RecordSourceChainBlock(ctx interface{}, head interface{}, blockNum interface{}) *MockMetricLabeler_RecordSourceChainBlock_Call {
+	return &MockMetricLabeler_RecordSourceChainBlock_Call{Call: _e.mock.On("RecordSourceChainBlock", ctx, head, blockNum)}
+}
+
+func (_c *MockMetricLabeler_RecordSourceChainBlock_Call) Run(run func(ctx context.Context, head string, blockNum uint64)) *MockMetricLabeler_RecordSourceChainBlock_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(uint64))
+	})
+	return _c
+}
+
+func (_c *MockMetricLabeler_RecordSourceChainBlock_Call) Return() *MockMetricLabeler_RecordSourceChainBlock_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *MockMetricLabeler_RecordSourceChainBlock_Call) RunAndReturn(run func(context.Context, string, uint64)) *MockMetricLabeler_RecordSourceChainBlock_Call {
+	_c.Run(run)
+	return _c
+}
+
 // RecordSourceChainFinalizedBlock provides a mock function with given fields: ctx, blockNum
 func (_m *MockMetricLabeler) RecordSourceChainFinalizedBlock(ctx context.Context, blockNum int64) {
 	_m.Called(ctx, blockNum)
@@ -973,6 +1008,41 @@ func (_c *MockMetricLabeler_RecordSourceChainSafeBlock_Call) Return() *MockMetri
 }
 
 func (_c *MockMetricLabeler_RecordSourceChainSafeBlock_Call) RunAndReturn(run func(context.Context, int64)) *MockMetricLabeler_RecordSourceChainSafeBlock_Call {
+	_c.Run(run)
+	return _c
+}
+
+// RecordSourceReaderBlock provides a mock function with given fields: ctx, position, blockNum
+func (_m *MockMetricLabeler) RecordSourceReaderBlock(ctx context.Context, position string, blockNum uint64) {
+	_m.Called(ctx, position, blockNum)
+}
+
+// MockMetricLabeler_RecordSourceReaderBlock_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RecordSourceReaderBlock'
+type MockMetricLabeler_RecordSourceReaderBlock_Call struct {
+	*mock.Call
+}
+
+// RecordSourceReaderBlock is a helper method to define mock.On call
+//   - ctx context.Context
+//   - position string
+//   - blockNum uint64
+func (_e *MockMetricLabeler_Expecter) RecordSourceReaderBlock(ctx interface{}, position interface{}, blockNum interface{}) *MockMetricLabeler_RecordSourceReaderBlock_Call {
+	return &MockMetricLabeler_RecordSourceReaderBlock_Call{Call: _e.mock.On("RecordSourceReaderBlock", ctx, position, blockNum)}
+}
+
+func (_c *MockMetricLabeler_RecordSourceReaderBlock_Call) Run(run func(ctx context.Context, position string, blockNum uint64)) *MockMetricLabeler_RecordSourceReaderBlock_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		run(args[0].(context.Context), args[1].(string), args[2].(uint64))
+	})
+	return _c
+}
+
+func (_c *MockMetricLabeler_RecordSourceReaderBlock_Call) Return() *MockMetricLabeler_RecordSourceReaderBlock_Call {
+	_c.Call.Return()
+	return _c
+}
+
+func (_c *MockMetricLabeler_RecordSourceReaderBlock_Call) RunAndReturn(run func(context.Context, string, uint64)) *MockMetricLabeler_RecordSourceReaderBlock_Call {
 	_c.Run(run)
 	return _c
 }
