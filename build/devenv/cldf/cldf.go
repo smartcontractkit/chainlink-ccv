@@ -23,7 +23,7 @@ import (
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
 	"github.com/smartcontractkit/chainlink-testing-framework/framework/components/blockchain"
 
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	cldf_evm_provider "github.com/smartcontractkit/chainlink-deployments-framework/chain/evm/provider"
 )
 
@@ -94,7 +94,7 @@ func NewCLDFOperationsEnvironmentWithOffchain(cfg CLDFEnvironmentConfig) ([]uint
 		return nil, nil, fmt.Errorf("failed to create logger: %w", err)
 	}
 
-	providers := make([]cldf_chain.BlockChain, 0)
+	providers := make([]cldfchain.BlockChain, 0)
 	selectors := make([]uint64, 0)
 
 	for _, b := range cfg.Blockchains {
@@ -113,7 +113,7 @@ func NewCLDFOperationsEnvironmentWithOffchain(cfg CLDFEnvironmentConfig) ([]uint
 		providers = append(providers, provider)
 	}
 
-	blockchains := cldf_chain.NewBlockChainsFromSlice(providers)
+	blockchains := cldfchain.NewBlockChainsFromSlice(providers)
 
 	getCtx := func() context.Context { return context.Background() }
 	e := deployment.Environment{

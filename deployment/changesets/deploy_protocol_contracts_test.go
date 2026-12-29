@@ -7,7 +7,11 @@ import (
 	"github.com/stretchr/testify/require"
 
 	chainsel "github.com/smartcontractkit/chain-selectors"
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	mcmstypes "github.com/smartcontractkit/mcms/types"
+
+	ccipchangesets "github.com/smartcontractkit/chainlink-ccip/deployment/utils/changesets"
+	mcmsutil "github.com/smartcontractkit/chainlink-ccip/deployment/utils/mcms"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
@@ -25,17 +29,18 @@ var stubProtocolContractsDeploySequence = operations.NewSequence(
 	"stub-deploy-protocol-contracts",
 	semver.MustParse("1.0.0"),
 	"stub sequence used only by validation tests",
-	func(_ operations.Bundle, _ cldf_chain.BlockChains, _ adapters.ProtocolContractsDeployInput) (adapters.ProtocolContractsDeployOutput, error) {
+	func(_ operations.Bundle, _ cldfchain.BlockChains, _ adapters.ProtocolContractsDeployInput) (adapters.ProtocolContractsDeployOutput, error) {
 		return adapters.ProtocolContractsDeployOutput{}, nil
 	},
 )
 
-func (s *stubProtocolContractsDeployAdapter) DeployProtocolContracts() *operations.Sequence[adapters.ProtocolContractsDeployInput, adapters.ProtocolContractsDeployOutput, cldf_chain.BlockChains] {
+func (s *stubProtocolContractsDeployAdapter) DeployProtocolContracts() *operations.Sequence[adapters.ProtocolContractsDeployInput, adapters.ProtocolContractsDeployOutput, cldfchain.BlockChains] {
 	return stubProtocolContractsDeploySequence
 }
 
 func registerProtocolContractsDeployAdapter() {
 	adapters.GetProtocolContractsDeployRegistry().Register(chainsel.FamilyEVM, &stubProtocolContractsDeployAdapter{})
+	ccipchangesets.GetRegistry().RegisterMCMSReader(chainsel.FamilyEVM, stubMCMSReader{})
 }
 
 func newProtocolDeployTestEnv(selectors []uint64) deployment.Environment {
@@ -51,6 +56,7 @@ func validProtocolDeployInput(selectors []uint64) DeployProtocolContractsInput {
 		DefaultCfg: DeployProtocolContractsPerChainCfg{
 			DeployerContract: "0x0000000000000000000000000000000000000FAC",
 		},
+		MCMS: &mcmsutil.Input{TimelockAction: mcmstypes.TimelockActionSchedule},
 	}
 }
 

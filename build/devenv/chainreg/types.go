@@ -12,7 +12,7 @@ import (
 	"github.com/smartcontractkit/chainlink-ccv/build/devenv/services/executor"
 	"github.com/smartcontractkit/chainlink-ccv/build/devenv/util"
 	"github.com/smartcontractkit/chainlink-ccv/protocol"
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	ctfblockchain "github.com/smartcontractkit/chainlink-testing-framework/framework/components/blockchain"
@@ -91,7 +91,7 @@ type ExecutorInfo interface {
 }
 
 // CLDFProviderFactory creates an initialized CLDF BlockChain provider from CTF blockchain input.
-type CLDFProviderFactory func(ctx context.Context, b *ctfblockchain.Input) (cldf_chain.BlockChain, uint64, error)
+type CLDFProviderFactory func(ctx context.Context, b *ctfblockchain.Input) (cldfchain.BlockChain, uint64, error)
 
 // ChainConfigLoader converts launched blockchain outputs into family-specific chain configuration.
 // Job specs must not consume its output for connection details; standalone containers receive those

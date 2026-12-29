@@ -7,7 +7,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	chainsel "github.com/smartcontractkit/chain-selectors"
-	cldf_chain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
+	cldfchain "github.com/smartcontractkit/chainlink-deployments-framework/chain"
 	"github.com/smartcontractkit/chainlink-deployments-framework/datastore"
 	"github.com/smartcontractkit/chainlink-deployments-framework/deployment"
 	"github.com/smartcontractkit/chainlink-deployments-framework/operations"
@@ -25,12 +25,12 @@ var stubLaneConfigSequence = operations.NewSequence(
 	"stub-configure-lane",
 	semver.MustParse("1.0.0"),
 	"stub sequence used only by validation tests",
-	func(_ operations.Bundle, _ cldf_chain.BlockChains, _ adapters.LaneConfigInput) (adapters.LaneConfigOutput, error) {
+	func(_ operations.Bundle, _ cldfchain.BlockChains, _ adapters.LaneConfigInput) (adapters.LaneConfigOutput, error) {
 		return adapters.LaneConfigOutput{}, nil
 	},
 )
 
-func (s *stubLaneConfigAdapter) ConfigureLane() *operations.Sequence[adapters.LaneConfigInput, adapters.LaneConfigOutput, cldf_chain.BlockChains] {
+func (s *stubLaneConfigAdapter) ConfigureLane() *operations.Sequence[adapters.LaneConfigInput, adapters.LaneConfigOutput, cldfchain.BlockChains] {
 	return stubLaneConfigSequence
 }
 
