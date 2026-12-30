@@ -183,10 +183,9 @@ func NewTokenVerifier(in *TokenVerifierInput, blockchainOutputs []*blockchain.Ou
 		return nil, fmt.Errorf("failed to write token verifier app config to file: %w", err)
 	}
 
-	// Generate and write the bootstrap (operator) config. The token verifier runs in local app-config
-	// mode with no infra ([db]/[keystore]), so the non-secret config carries only the mode selection,
-	// the app-config path, and monitoring (no secrets file); validation correctly skips infra checks.
+	// The token verifier serves health on the bootstrap port without a keystore.
 	bootstrapConfig, err := toml.Marshal(bootstrap.NonSecretConfig{
+		Server:             bootstrap.ServerConfig{ListenPort: DefaultBootstrapListenPort},
 		AppConfigMode:      bootstrap.AppConfigModeLocal,
 		LocalAppConfigPath: "/etc/token-verifier/config.toml",
 		Monitoring:         in.Bootstrap.Monitoring,

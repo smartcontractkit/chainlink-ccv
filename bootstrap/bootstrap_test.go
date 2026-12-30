@@ -22,6 +22,7 @@ import (
 
 	_ "github.com/lib/pq"
 
+	"github.com/smartcontractkit/chainlink-ccv/common/health"
 	"github.com/smartcontractkit/chainlink-common/keystore"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 
@@ -205,6 +206,8 @@ listen_port = 9988
 func localKMSBootstrapTOML(kmsEntriesTOML string) string {
 	return fmt.Sprintf(`app_config_mode = %q
 local_app_config_path = "/nonexistent/app.toml"
+[server]
+listen_port = 9988
 [keystore]
 backend = "kms"
 [keystore.kms]
@@ -325,7 +328,7 @@ func TestNewBootstrapper_CSAInjectionMatrix(t *testing.T) {
 func TestRunner(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
-	deps := ServiceDeps{}
+	deps := ServiceDeps{HealthManager: health.NewManager(logger.Test(t))}
 
 	t.Run("parses TOML into AppConfig", func(t *testing.T) {
 		t.Parallel()
@@ -639,7 +642,7 @@ func writeAppConfigFile(t *testing.T, contents string) string {
 // plus [db]/[keystore] when dbURL is non-empty (so the keystore initializes).
 func localBootstrapTOML(appConfigPath, dbURL string) string {
 	s := "app_config_mode = \"" + string(AppConfigModeLocal) + "\"\n" +
-		"local_app_config_path = \"" + appConfigPath + "\"\n"
+		"local_app_config_path = \"" + appConfigPath + "\"\n[server]\nlisten_port = 9988\n"
 	if dbURL != "" {
 		s += "[db]\nurl = \"" + dbURL + "\"\n[keystore]\npassword = \"testpassword\"\n"
 	}

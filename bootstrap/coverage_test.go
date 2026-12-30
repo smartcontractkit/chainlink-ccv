@@ -27,7 +27,7 @@ func TestNewBootstrapperDeclaredChainCoverage(t *testing.T) {
 		t.Helper()
 		return writeBootstrapConfigFiles(t,
 			"app_config_mode = \"local_app_config\"\n"+
-				"local_app_config_path = \"/etc/myapp/app.toml\"\n"+chainEntries)
+				"local_app_config_path = \"/etc/myapp/app.toml\"\n[server]\nlisten_port = 9988\n"+chainEntries)
 	}
 
 	t.Run("the family's checker runs with its declared IDs at construction", func(t *testing.T) {

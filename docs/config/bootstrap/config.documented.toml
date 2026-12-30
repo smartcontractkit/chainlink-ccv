@@ -17,7 +17,7 @@ local_app_config_path = "/etc/committee-verifier/app.toml"
   server_csa_public_key = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 
 [server]
-  # listen_port is the port the HTTP server listens on.
+  # listen_port is required in both modes and serves health checks and optional key inspection.
   listen_port = 9988
 
 # chains declares the chains on which this node has a signing identity.

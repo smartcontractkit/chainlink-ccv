@@ -138,7 +138,7 @@ When the standalone LogPoller is enabled:
 2. **Size the database for chain data.** It holds the LogPoller's blocks and 30 days of `CCIPMessageSent` logs per OnRamp. Size backups accordingly.
 3. **Use one writer per EVM database.** A second process waits on the lease and its LogPoller chains stay not ready until the first releases it.
 4. **Recovery reads LogPoller tables.** A checkpoint rewound with `chain-statuses set-finalized-height` is refilled over RPC by the next start's replay. A live replay older than log retention reads nothing. A chain disabled by a LogPoller finality violation is not recovered by `reset-reader` or `replay`; follow [Resolving a Finality Violation](../runbooks/resolving-finality-violation.md).
-5. **A stalled LogPoller pins reader heads.** Watch `verifier_source_reader_last_processed_finalized_block` against the chain head. Standalone also reports `source unhealthy` on `/health` when the LogPoller is unhealthy; CL mode does not.
+5. **A stalled LogPoller pins reader heads.** Watch `verifier_source_reader_last_processed_finalized_block` against the chain head. Standalone also reports `source unhealthy` on `/health/ready` when the LogPoller is unhealthy; CL mode does not.
 6. **Disable it before rolling back to an older image.** Older binaries reject `log_poller_source_reader_enabled`. The `evm` schema's migrations are forward-only, like the verifier's own.
 
 ## Transaction safety during cutover
@@ -149,32 +149,29 @@ The standalone executor reads each message's onchain execution state before exec
 
 Each standalone process serves bootstrap and application HTTP servers, plus the optional admin console when `/etc/ccv-admin/config.toml` is mounted. Keep all of them private; the bootstrap server also exposes keystore reader endpoints.
 
-The bootstrap server listens on `listen_port` from bootstrap config. Its endpoints concern process and job lifecycle, not component health:
+Set `[server].listen_port` in the bootstrap config. The bootstrap server handles all health probes for both bootstrap and the application.
 
-- `/health` is a static 200. It says the process is up and serving, nothing more.
+- `/health` and `/health/live` return 200 with `alive` as soon as the server responds, even while waiting for a JD job.
+- `/health/ready` returns the readiness report. The `services` array lists bootstrap and application components together. It returns 503 until the job starts, while it stops or restarts, or if any component reports `not_ready`. It returns 200 for both `ready` and `degraded`.
 - `/ready` is 503 until the job's Start has returned, then 200. It returns to 503 while a job stops or is replaced. A component can fail after Start without changing `/ready`.
 - `/keystore/reader/getkeys` returns public keystore payloads for service registration.
 - `/keystore/reader/getaddresses` returns the EVM address of a secp256k1 key.
-- `/health/live` is a static `alive` endpoint for standard probes.
-- `/health/ready` is equivalent to `/ready`.
 
 This server starts only after bootstrap database migrations, keystore setup including key import, and JD lifecycle start. On restart, lifecycle start also starts the cached job. JD connects in the background, so the server can come up before JD registration completes.
 
-The application server carries the real health signal. By default, the verifier listens on 8100 and the executor on 8101; each job's app config can override its port with `http_listen_port`.
-
-Its `/health` returns:
-
-- 200 with `status: "ready"` when healthy.
-- 200 with `status: "degraded"` and the skipped component named when some functionality is unavailable.
-- 503 when no usable chain or component remains.
-
 Degraded can be expected during startup or for intentionally unsupported chains, so read the component report. It also names a verifier chain whose log scans or finality checks keep failing beyond the staleness threshold, and `jd.UpdateNode` while JD has not accepted chain configs.
+
+The application ports no longer serve health probes. The verifier defaults to 8100 and the executor to 8101. Each job can override its application port with `http_listen_port`.
 
 The verifier also serves `/stats`. Application and chainlink-evm metrics export through Beholder/OpenTelemetry; scrape the telemetry sidecar's Prometheus endpoint rather than adding an application-port `/metrics` endpoint. A stalled LogPoller additionally needs the head-progress check described under [Source logs](#source-logs-rpc-or-a-logpoller).
 
 The optional admin console defaults to `127.0.0.1:8105` and has its own `/healthz` liveness endpoint. Both services expose the active job at `/job` and sanitized effective chain configuration at `/chains`; the executor also exposes transmitter balances at `/transmitter-keys`. Verifier search, recovery, and action-log routes are not registered on the executor. See the [admin console guide](admin-console.md).
 
-For Kubernetes, probe the bootstrap port. The application server starts only after JD proposes the job, so an application liveness probe restarts the pod until then and an application readiness probe holds every rollout. Use bootstrap `/health` or `/health/live` for both probes and add a startup probe with a few minutes of budget. Monitor application `/health` and bootstrap `/ready` separately because the probes cannot see later component failures. Run one replica with a `Recreate` update strategy: a rolling update briefly runs two processes on one signing or transmitter key.
+Use `/health/live` or its alias `/health` on the bootstrap port for Kubernetes startup and liveness probes. Allow a few minutes for startup.
+
+Use `/health/ready` for readiness when the pod must have a running job before it receives traffic. If the rollout must finish before JD delivers a job, use `/health/live` for readiness too and monitor `/health/ready` separately.
+
+Run one replica with a `Recreate` update strategy. A rolling update briefly runs two processes on one signing or transmitter key.
 
 ## Current limits
 

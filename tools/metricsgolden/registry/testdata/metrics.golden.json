@@ -623,7 +623,10 @@
       "kind": "Float64Counter",
       "unit": "",
       "description": "Uptime of the service in seconds",
-      "labels": []
+      "labels": [
+        "commit",
+        "version"
+      ]
     },
     {
       "name": "version",

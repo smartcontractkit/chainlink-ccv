@@ -73,6 +73,6 @@ func (Secrets) DocComments() map[string]commentparsing.FieldDoc {
 
 func (ServerConfig) DocComments() map[string]commentparsing.FieldDoc {
 	return map[string]commentparsing.FieldDoc{
-		"ListenPort": {Comment: "ListenPort is the port the HTTP server listens on."},
+		"ListenPort": {Comment: "ListenPort is required in both modes and serves health checks and optional key inspection."},
 	}
 }

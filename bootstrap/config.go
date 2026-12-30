@@ -241,13 +241,16 @@ func (c *DBConfig) validate() error {
 
 // ServerConfig is the configuration for the HTTP info server.
 type ServerConfig struct {
-	// ListenPort is the port the HTTP server listens on.
+	// ListenPort is required in both modes and serves health checks and optional key inspection.
 	ListenPort int `toml:"listen_port"`
 }
 
 func (c *ServerConfig) validate() error {
 	if c.ListenPort == 0 {
 		return fmt.Errorf("field 'listen_port' is required")
+	}
+	if c.ListenPort < 0 || c.ListenPort > 65535 {
+		return fmt.Errorf("field 'listen_port' must be between 1 and 65535")
 	}
 	return nil
 }
@@ -424,7 +427,7 @@ type Config struct {
 	Secrets
 }
 
-// validateInfra validates the coupled infra bundle required in JD mode (jd/db/keystore/server/chains).
+// validateInfra validates the coupled infra bundle required in JD mode (jd/db/keystore/chains).
 func (c *Config) validateInfra() []error {
 	var errs []error
 	if err := c.JD.validate(); err != nil {
@@ -435,9 +438,6 @@ func (c *Config) validateInfra() []error {
 	}
 	if err := c.DB.validate(); err != nil {
 		errs = append(errs, fmt.Errorf("failed to validate 'db' section: %w", err))
-	}
-	if err := c.Server.validate(); err != nil {
-		errs = append(errs, fmt.Errorf("failed to validate 'server' section: %w", err))
 	}
 	errs = append(errs, validateChains(c.Chains)...)
 	return errs
@@ -473,20 +473,12 @@ func validateChains(chains []ChainRegistration) []error {
 	return errs
 }
 
-// validate checks the config for correctness. Validation is mode-driven — keyed on the config's
-// app_config_mode rather than inferred from which sections happen to be present in the file:
-//
-//   - AppConfigModeJD: the full infra bundle (jd/db/keystore/server/chains) is required; a missing
-//     or invalid section is an error naming that section. This lets a JD-mode app with a malformed
-//     bootstrap file fail at load time with a precise message, instead of a downstream connection
-//     failure that a present-driven check would allow through.
-//   - AppConfigModeLocal: the infra bundle is not required (only services that sign supply
-//     [db]+[keystore], and the keystore is initialized only when both are present), but
-//     local_app_config_path must be set — that is where the app config is read from.
-//
-// Monitoring is always validated when non-nil, in every mode.
+// Both modes require a health port. Local mode also requires a config path.
 func (c *Config) validate(m AppConfigMode) error {
 	var errs []error
+	if err := c.Server.validate(); err != nil {
+		errs = append(errs, fmt.Errorf("failed to validate 'server' section: %w", err))
+	}
 	switch m {
 	case AppConfigModeJD:
 		errs = append(errs, c.validateInfra()...)

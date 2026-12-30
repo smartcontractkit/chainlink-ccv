@@ -24,6 +24,7 @@ import (
 
 	dbpkg "github.com/smartcontractkit/chainlink-ccv/bootstrap/db"
 	"github.com/smartcontractkit/chainlink-ccv/bootstrap/keys"
+	"github.com/smartcontractkit/chainlink-ccv/common/health"
 	jdclient "github.com/smartcontractkit/chainlink-ccv/common/jd/client"
 	"github.com/smartcontractkit/chainlink-ccv/common/jd/lifecycle"
 	jobstore "github.com/smartcontractkit/chainlink-ccv/common/jd/store"
@@ -83,9 +84,16 @@ type ServiceDeps struct {
 	// Registry for chainaccess.Accessor objects.
 	Registry chainaccess.Registry
 
-	// HealthReporters are bootstrap-owned components the service registers on its /health, such
-	// as the JD node registration, which is degraded while JD has not taken the chain configs.
-	HealthReporters []protocol.HealthReporter
+	// HealthManager serves HTTP and metrics for the lifetime of the process.
+	HealthManager *health.Manager
+}
+
+// RegisterHealth registers r with the health manager; a no-op when deps carry none.
+// onFailure is NotReady for required components and Degraded for optional ones.
+func (d ServiceDeps) RegisterHealth(r protocol.HealthReporter, onFailure health.ReadinessStatus) {
+	if d.HealthManager != nil {
+		d.HealthManager.Register(health.WithCriticality(r, onFailure))
+	}
 }
 
 // ServiceFactory is an interface implemented by the application that seeks to be bootstrapped.
@@ -192,6 +200,7 @@ func (r *runner) StartJob(ctx context.Context, config string) (startErr error) {
 	}()
 
 	if err := r.fac.Start(ctx, spec, r.deps); err != nil {
+		r.deps.HealthManager.Reset()
 		// The factory may have constructed and started components (profiler, writers,
 		// coordinator) before failing. Stop them so a later StartJob — rollback restart or
 		// pending-job retry — does not overwrite references to still-running components.
@@ -212,6 +221,7 @@ func (r *runner) StopJob(ctx context.Context) error {
 	if r.applicationReady != nil {
 		r.applicationReady.Store(false)
 	}
+	r.deps.HealthManager.Reset()
 	var errs []error
 	if err := r.fac.Stop(ctx); err != nil {
 		errs = append(errs, fmt.Errorf("stop service factory: %w", err))
@@ -270,6 +280,8 @@ type Bootstrapper struct {
 	pyroscope *pyroscope.Profiler
 	// configRecorder records the beholder config metric; closed on stop.
 	configRecorder *monitoring.ConfigRecorder
+	healthManager  *health.Manager
+	healthRecorder *health.MetricsRecorder
 }
 
 // NewBootstrapper creates a new [Bootstrapper] with the given config and service factory.
@@ -343,6 +355,11 @@ func (b *Bootstrapper) initMonitoring(ctx context.Context, signer crypto.Signer)
 	if err != nil {
 		return fmt.Errorf("failed to setup beholder: %w", err)
 	}
+	if mon.Beholder.Enabled {
+		if err := health.RecordVersion(ctx); err != nil {
+			b.lggr.Warnw("Failed to record binary version", "error", err)
+		}
+	}
 	lggr, err := logging.InitLogger(b.name, mon.LogLevel, mon)
 	if err != nil {
 		return fmt.Errorf("failed to init logger: %w", err)
@@ -369,6 +386,66 @@ func (b *Bootstrapper) initMonitoring(ctx context.Context, signer crypto.Signer)
 	lggr.Infow("Monitoring initialized", "config", mon)
 	return nil
 }
+
+func (b *Bootstrapper) initHealth(keyStore keystore.Keystore, nodeSync *lifecycle.HookStatus) {
+	b.infoServer = newInfoServer(b.lggr, keyStore, b.config.Server.ListenPort, &b.applicationReady)
+	reporters := []protocol.HealthReporter{bootstrapHealth{lifecycleManager: b.lifecycleManager, infoServer: b.infoServer}}
+	if nodeSync != nil {
+		reporters = append(reporters, nodeSync)
+	}
+	b.healthManager = health.NewManager(b.lggr, reporters...)
+	b.infoServer.healthManager = b.healthManager
+}
+
+func (b *Bootstrapper) startHealth(ctx context.Context) error {
+	if err := b.infoServer.Start(ctx); err != nil {
+		return fmt.Errorf("failed to start info server: %w", err)
+	}
+	if b.config.Monitoring == nil || !b.config.Monitoring.Beholder.Enabled {
+		return nil
+	}
+	recorder, err := health.NewMetricsRecorder(b.lggr, b.healthManager)
+	if err == nil {
+		err = recorder.Start(ctx)
+	}
+	if err != nil {
+		b.lggr.Warnw("Failed to start health metrics", "error", err)
+		return nil
+	}
+	b.healthRecorder = recorder
+	return nil
+}
+
+func (b *Bootstrapper) stopHealthMetrics() {
+	if b.healthRecorder != nil {
+		if err := b.healthRecorder.Close(); err != nil {
+			b.lggr.Warnw("Failed to stop bootstrap health metrics", "error", err)
+		}
+		b.healthRecorder = nil
+	}
+}
+
+// bootstrapHealth tracks the infrastructure lifecycle independently of application readiness.
+type bootstrapHealth struct {
+	lifecycleManager *lifecycle.Manager
+	infoServer       *infoServer
+}
+
+func (h bootstrapHealth) Name() string { return "bootstrap" }
+
+func (h bootstrapHealth) Ready() error {
+	if h.lifecycleManager != nil {
+		if err := h.lifecycleManager.Ready(); err != nil {
+			return err
+		}
+	}
+	if h.infoServer != nil {
+		return h.infoServer.Ready()
+	}
+	return nil
+}
+
+func (h bootstrapHealth) HealthReport() map[string]error { return nil }
 
 // chainTypeFromString maps a config chain type string to the proto ChainType enum.
 // It uses the proto-generated ChainType_value map so new enum values are supported
@@ -506,20 +583,16 @@ func (b *Bootstrapper) startWithJDLifecycle(ctx context.Context) error {
 		}
 	}
 
-	// Surface the operator-provided monitoring config to the service. Only the JD path populates this;
-	// static-TOML mode (startWithAppConfig) loads no bootstrap config and leaves it nil.
-	deps := ServiceDeps{
-		Logger:   b.lggr,
-		Keystore: keyStore,
-	}
-	// The service's /health reports degraded while JD has not taken this node's chain configs.
+	// The service's /health/ready reports degraded while JD has not taken this node's chain configs.
 	var nodeSync *lifecycle.HookStatus
 	if onConnectHook != nil {
 		nodeSync = lifecycle.NewHookStatus("jd.UpdateNode")
-		deps.HealthReporters = append(deps.HealthReporters, nodeSync)
 	}
 
-	jobRunner := &runner{lggr: b.lggr, fac: b.fac, deps: deps, applicationReady: &b.applicationReady}
+	jobRunner := &runner{
+		lggr: b.lggr, fac: b.fac, applicationReady: &b.applicationReady,
+		deps: ServiceDeps{Logger: b.lggr, Keystore: keyStore},
+	}
 
 	jdMetrics, err := lifecycle.InitMetrics()
 	if err != nil {
@@ -539,22 +612,18 @@ func (b *Bootstrapper) startWithJDLifecycle(ctx context.Context) error {
 		return fmt.Errorf("failed to create lifecycle manager: %w", err)
 	}
 
+	// Start can synchronously launch a cached job.
+	b.lifecycleManager = lifecycleManager
+	b.initHealth(keyStore, nodeSync)
+	jobRunner.deps.HealthManager = b.healthManager
 	if err := lifecycleManager.Start(ctx); err != nil {
 		return fmt.Errorf("failed to start lifecycle manager: %w", err)
 	}
-	b.lifecycleManager = lifecycleManager
-
-	infoServer := newInfoServer(b.lggr, keyStore, b.config.Server.ListenPort, &b.applicationReady)
-	if err := infoServer.Start(ctx); err != nil {
-		return fmt.Errorf("failed to start info server: %w", err)
-	}
-	b.infoServer = infoServer
-
-	return nil
+	return b.startHealth(ctx)
 }
 
 // startLocal runs the service without JD. When a keystore backend is configured it initializes
-// the keystore (and, if a [server] port is set, the info server) so signing services work;
+// the keystore so signing services work;
 // without one it runs keystore-less. There is no JD client, no lifecycle manager, and
 // no signing-key sync to JD.
 //
@@ -620,22 +689,16 @@ func (b *Bootstrapper) startLocal(ctx context.Context) error {
 		return fmt.Errorf("failed to initialize monitoring: %w", err)
 	}
 
-	// The info server exposes health/key inspection. It needs a keystore and a configured port; in
-	// local mode [server] is optional, so start it only when both are present. It comes up before the
-	// app config is read so that key discovery works while a not-yet-present config is awaited.
-	if keyStore != nil && b.config.Server.ListenPort != 0 {
-		infoServer := newInfoServer(b.lggr, keyStore, b.config.Server.ListenPort, &b.applicationReady)
-		if err := infoServer.Start(ctx); err != nil {
-			return fmt.Errorf("failed to start info server: %w", err)
-		}
-		b.infoServer = infoServer
+	b.initHealth(keyStore, nil)
+	if err := b.startHealth(ctx); err != nil {
+		return err
 	}
 
 	// Defer the service start until the config file is present. The watch path requires a keystore
 	// and info server (its whole purpose is exposing signing keys while the config is provisioned);
 	// a keystore-less service (token verifier) always takes the synchronous path, where a missing
 	// file is an immediate, clear error.
-	if b.infoServer != nil && !localConfigFileReady(b.localConfigPath) {
+	if keyStore != nil && !localConfigFileReady(b.localConfigPath) {
 		svcCtx, cancel := context.WithCancel(context.WithoutCancel(ctx))
 		b.svcCancel = cancel
 		b.localStartErr = make(chan error, 1)
@@ -646,7 +709,11 @@ func (b *Bootstrapper) startLocal(ctx context.Context) error {
 		return nil
 	}
 
-	return b.startLocalService(ctx, keyStore)
+	if err := b.startLocalService(ctx, keyStore); err != nil {
+		b.stopHealthMetrics()
+		return errors.Join(err, b.infoServer.Stop(ctx))
+	}
+	return nil
 }
 
 // startLocalService reads the app config file, builds the accessor registry (injecting the keystore
@@ -681,7 +748,12 @@ func (b *Bootstrapper) startLocalService(ctx context.Context, keyStore keystore.
 	}()
 
 	js := JobSpec{Name: "local", AppConfig: string(appCfg)}
-	if err := b.fac.Start(ctx, js, ServiceDeps{Logger: b.lggr, Keystore: keyStore, Registry: b.accCloser}); err != nil {
+	deps := ServiceDeps{
+		Logger: b.lggr, Keystore: keyStore, Registry: b.accCloser,
+		HealthManager: b.healthManager,
+	}
+	if err := b.fac.Start(ctx, js, deps); err != nil {
+		b.healthManager.Reset()
 		if stopErr := b.fac.Stop(ctx); stopErr != nil {
 			b.lggr.Warnw("stop factory after failed startLocal", "error", stopErr)
 		}
@@ -696,7 +768,7 @@ func (b *Bootstrapper) startLocalService(ctx context.Context, keyStore keystore.
 // because in a live deployment the operator may provision the config an arbitrary amount of time after
 // the node starts. A start failure is logged rather than fatal: the info server stays up, so the
 // operator/devenv can see the container is running but the service never became ready (devenv confirms
-// readiness via the service's own health endpoint after it delivers the config).
+// readiness via the shared health endpoint after it delivers the config).
 func (b *Bootstrapper) watchForConfigAndStart(ctx context.Context, keyStore keystore.Keystore) {
 	defer b.watcherWG.Done()
 	ticker := time.NewTicker(localConfigPollInterval)
@@ -755,6 +827,7 @@ func (b *Bootstrapper) Start(ctx context.Context) error {
 //   - Local mode: factory.Stop runs first, then accCloser.CloseAll; the info server is stopped if
 //     it was started.
 func (b *Bootstrapper) Stop(ctx context.Context) error {
+	b.stopHealthMetrics()
 	b.applicationReady.Store(false)
 	if b.lifecycleManager != nil {
 		if err := b.lifecycleManager.Stop(); err != nil {
@@ -792,6 +865,9 @@ func (b *Bootstrapper) stopLocal(ctx context.Context) error {
 		b.svcCancel()
 	}
 	b.watcherWG.Wait()
+	if b.healthManager != nil {
+		b.healthManager.Reset()
+	}
 
 	var errs []error
 	if err := b.fac.Stop(ctx); err != nil {

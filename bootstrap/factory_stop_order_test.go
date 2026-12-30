@@ -9,6 +9,7 @@ import (
 	"github.com/stretchr/testify/require"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
+	"github.com/smartcontractkit/chainlink-ccv/common/health"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 
 	"github.com/smartcontractkit/chainlink-ccv/internal/mocks"
@@ -60,7 +61,7 @@ var _ ServiceFactory = (*stopOrderSpyFactory)(nil)
 
 func newSpyRunner(t *testing.T, fac ServiceFactory) *runner {
 	t.Helper()
-	return &runner{lggr: logger.Test(t), fac: fac}
+	return &runner{lggr: logger.Test(t), fac: fac, deps: ServiceDeps{HealthManager: health.NewManager(logger.Test(t))}}
 }
 
 const jobConfig = "name = \"test\"\nappConfig = \"\""

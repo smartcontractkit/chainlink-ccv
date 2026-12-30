@@ -2,12 +2,9 @@ package executor
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/mock"
@@ -68,20 +65,11 @@ execution_interval   = "1s"
 	require.NoError(t, err)
 
 	f := NewFactory()
-	require.NoError(t, f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg}))
+	manager := health.NewManager(lggr)
+	require.NoError(t, f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg, HealthManager: manager}))
 	t.Cleanup(func() { assert.NoError(t, f.Stop(context.Background())) })
 
-	client := &http.Client{Timeout: 3 * time.Second}
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", port)
-	var body health.ReadinessResponse
-	require.Eventually(t, func() bool {
-		resp, err := client.Get(healthURL)
-		if err != nil {
-			return false
-		}
-		defer func() { _ = resp.Body.Close() }()
-		return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&body) == nil
-	}, 10*time.Second, 100*time.Millisecond, "executor /health did not answer 200")
+	body := manager.CheckReadiness(t.Context())
 
 	assert.Equal(t, health.Degraded, body.Status, "a skipped chain degrades the executor, it does not take it down")
 
@@ -142,20 +130,11 @@ execution_interval = "1s"
 	require.NoError(t, err)
 
 	f := NewFactory()
-	require.NoError(t, f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg}))
+	manager := health.NewManager(lggr)
+	require.NoError(t, f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg, HealthManager: manager}))
 	t.Cleanup(func() { assert.NoError(t, f.Stop(context.Background())) })
 
-	client := &http.Client{Timeout: 3 * time.Second}
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", port)
-	var body health.ReadinessResponse
-	require.Eventually(t, func() bool {
-		resp, err := client.Get(healthURL)
-		if err != nil {
-			return false
-		}
-		defer func() { _ = resp.Body.Close() }()
-		return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&body) == nil
-	}, 10*time.Second, 100*time.Millisecond, "executor /health did not answer 200")
+	body := manager.CheckReadiness(t.Context())
 
 	assert.Equal(t, health.Ready, body.Status)
 	assert.Equal(t, health.Ready, findHealthService(t, body, "executor.Coordinator").Status)
@@ -212,20 +191,11 @@ execution_interval = "1s"
 	require.NoError(t, err)
 
 	f := NewFactory()
-	require.NoError(t, f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg}))
+	manager := health.NewManager(lggr)
+	require.NoError(t, f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg, HealthManager: manager}))
 	t.Cleanup(func() { assert.NoError(t, f.Stop(context.Background())) })
 
-	client := &http.Client{Timeout: 3 * time.Second}
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", port)
-	var body health.ReadinessResponse
-	require.Eventually(t, func() bool {
-		resp, err := client.Get(healthURL)
-		if err != nil {
-			return false
-		}
-		defer func() { _ = resp.Body.Close() }()
-		return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&body) == nil
-	}, 10*time.Second, 100*time.Millisecond)
+	body := manager.CheckReadiness(t.Context())
 
 	assert.Equal(t, health.Degraded, body.Status)
 	accessors := findHealthService(t, body, "executor.Accessors")
@@ -286,20 +256,11 @@ execution_interval   = "1s"
 	require.NoError(t, err)
 
 	f := NewFactory()
-	require.NoError(t, f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg}))
+	manager := health.NewManager(lggr)
+	require.NoError(t, f.Start(context.Background(), bootstrap.JobSpec{AppConfig: appConfig}, bootstrap.ServiceDeps{Logger: lggr, Registry: reg, HealthManager: manager}))
 	t.Cleanup(func() { assert.NoError(t, f.Stop(context.Background())) })
 
-	client := &http.Client{Timeout: 3 * time.Second}
-	healthURL := fmt.Sprintf("http://127.0.0.1:%d/health", port)
-	var body health.ReadinessResponse
-	require.Eventually(t, func() bool {
-		resp, err := client.Get(healthURL)
-		if err != nil {
-			return false
-		}
-		defer func() { _ = resp.Body.Close() }()
-		return resp.StatusCode == http.StatusOK && json.NewDecoder(resp.Body).Decode(&body) == nil
-	}, 10*time.Second, 100*time.Millisecond, "executor /health did not answer 200")
+	body := manager.CheckReadiness(t.Context())
 
 	assert.Equal(t, health.Degraded, body.Status)
 	skips := findHealthService(t, body, "executor.StartupSkips")

@@ -220,7 +220,8 @@ staging's soak showed a need. Everything staging P3 lists carries over unchanged
 bootstrap `/health` (9988) with a `startupProbe`, `strategy: Recreate`, no PDB, no
 ServiceMonitor, `[key_import]` rendered from `keyImport.expectedId`, and the loopback-only admin
 console (`adminConsole`). After step 9, check
-bootstrap `/ready` on 9988 and the app `/health` on 8100/8101.
+bootstrap `/ready` and `/health/ready` on 9988. Images built before PR #1672 report component health
+on the app `/health` (8100/8101) instead.
 
 ### P4. Databases (3 per migrating node, on the node's own cluster)
 

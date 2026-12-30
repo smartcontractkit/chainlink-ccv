@@ -3,6 +3,7 @@ package health
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -13,17 +14,22 @@ import (
 
 // Manager coordinates health checks across multiple components.
 type Manager struct {
+	initial    []protocol.HealthReporter
 	components []protocol.HealthReporter
 	lggr       logger.Logger
 	mu         sync.RWMutex
 }
 
-// NewManager creates a new health check manager.
-func NewManager(lggr logger.Logger) *Manager {
-	return &Manager{
-		components: make([]protocol.HealthReporter, 0),
-		lggr:       lggr,
-	}
+// NewManager keeps the initial reporters across job restarts.
+func NewManager(lggr logger.Logger, initial ...protocol.HealthReporter) *Manager {
+	return &Manager{lggr: lggr, initial: slices.Clone(initial), components: slices.Clone(initial)}
+}
+
+// Reset waits for running checks and drops reporters added since construction.
+func (m *Manager) Reset() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.components = slices.Clone(m.initial)
 }
 
 // Register adds a component to be monitored for health checks. Names key the /health entries, so a
