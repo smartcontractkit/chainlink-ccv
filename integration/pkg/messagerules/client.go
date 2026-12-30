@@ -2,20 +2,18 @@ package messagerules
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	insecuregrpc "google.golang.org/grpc/credentials/insecure"
 
+	"github.com/smartcontractkit/chainlink-ccv/common/clienttls"
 	shared "github.com/smartcontractkit/chainlink-ccv/common/messagerules"
 	"github.com/smartcontractkit/chainlink-ccv/protocol/common/hmac"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	messagepb "github.com/smartcontractkit/chainlink-protos/chainlink-ccv/message-rules/v1"
 )
-
-const MinTLSVersion = tls.VersionTLS12
 
 type Client interface {
 	// ListMessageRules fetches the current message rules from the aggregator.
@@ -73,7 +71,7 @@ func buildDialOptions(hmacConfig *hmac.ClientConfig, insecure bool, maxRecvMsgSi
 	if insecure {
 		opts = append(opts, grpc.WithTransportCredentials(insecuregrpc.NewCredentials()))
 	} else {
-		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: MinTLSVersion})))
+		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(clienttls.Config())))
 	}
 
 	if hmacConfig != nil {

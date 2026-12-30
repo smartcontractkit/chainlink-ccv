@@ -3,12 +3,16 @@ package constructors
 import (
 	"context"
 	"fmt"
-	"net/http"
 	"strconv"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common"
 
+	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+	"github.com/smartcontractkit/chainlink-evm/pkg/chains/legacyevm"
+	"github.com/smartcontractkit/chainlink-evm/pkg/keys"
+
+	"github.com/smartcontractkit/chainlink-ccv/common/httpclient"
 	"github.com/smartcontractkit/chainlink-ccv/common/monitoring/logging"
 	"github.com/smartcontractkit/chainlink-ccv/executor"
 	adapter "github.com/smartcontractkit/chainlink-ccv/executor/pkg/adapter"
@@ -22,9 +26,6 @@ import (
 	"github.com/smartcontractkit/chainlink-ccv/integration/pkg/destinationreader"
 	"github.com/smartcontractkit/chainlink-ccv/pkg/chainaccess"
 	"github.com/smartcontractkit/chainlink-ccv/protocol"
-	"github.com/smartcontractkit/chainlink-common/pkg/logger"
-	"github.com/smartcontractkit/chainlink-evm/pkg/chains/legacyevm"
-	"github.com/smartcontractkit/chainlink-evm/pkg/keys"
 )
 
 var (
@@ -162,7 +163,7 @@ func NewExecutorCoordinator(
 	})
 
 	// create indexer adapter which queries multiple indexers concurrently
-	httpClient := &http.Client{Timeout: 30 * time.Second}
+	httpClient := httpclient.New(30 * time.Second)
 	indexerAdapter, err := adapter.NewIndexerReaderAdapter(
 		cfg.IndexerAddress,
 		httpClient,

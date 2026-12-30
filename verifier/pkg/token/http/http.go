@@ -16,11 +16,13 @@ import (
 	oteltrace "go.opentelemetry.io/otel/trace"
 	"golang.org/x/time/rate"
 
+	"github.com/smartcontractkit/chainlink-common/pkg/beholder"
+	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+
+	"github.com/smartcontractkit/chainlink-ccv/common/httpclient"
 	"github.com/smartcontractkit/chainlink-ccv/common/monitoring/tracing"
 	"github.com/smartcontractkit/chainlink-ccv/protocol"
 	verifier "github.com/smartcontractkit/chainlink-ccv/verifier/pkg/vtypes"
-	"github.com/smartcontractkit/chainlink-common/pkg/beholder"
-	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 )
 
 const (
@@ -57,6 +59,7 @@ type httpClient struct {
 	lggr       logger.Logger
 	apiURL     *url.URL
 	apiTimeout time.Duration
+	client     *http.Client
 	rate       *rate.Limiter
 	// coolDownDuration defines the time to wait after getting rate limited.
 	// this value is only used if the 429 response does not contain the Retry-After header
@@ -122,6 +125,7 @@ func newHTTPClient(
 		lggr:             lggr,
 		apiURL:           u,
 		apiTimeout:       apiTimeout,
+		client:           &http.Client{Transport: httpclient.NewTransport()},
 		coolDownDuration: coolDownDuration,
 		rate:             rate.NewLimiter(rate.Every(apiInterval), 1),
 		coolDownMu:       &sync.RWMutex{},
@@ -258,7 +262,7 @@ func (h *httpClient) callAPI(
 		return nil, http.StatusBadRequest, err
 	}
 	req.Header.Add("accept", "application/json")
-	res, err := http.DefaultClient.Do(req)
+	res, err := h.client.Do(req)
 	if err != nil {
 		if ctx.Err() != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			return nil, http.StatusRequestTimeout, ErrTimeout

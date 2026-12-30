@@ -15,8 +15,11 @@ import (
 	"github.com/grafana/pyroscope-go"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 
+	"github.com/smartcontractkit/chainlink-common/pkg/logger"
+
 	"github.com/smartcontractkit/chainlink-ccv/bootstrap"
 	"github.com/smartcontractkit/chainlink-ccv/common/health"
+	"github.com/smartcontractkit/chainlink-ccv/common/httpclient"
 	executorsvc "github.com/smartcontractkit/chainlink-ccv/executor"
 	adapter "github.com/smartcontractkit/chainlink-ccv/executor/pkg/adapter"
 	x "github.com/smartcontractkit/chainlink-ccv/executor/pkg/executor"
@@ -28,7 +31,6 @@ import (
 	"github.com/smartcontractkit/chainlink-ccv/pkg/chainaccess"
 	"github.com/smartcontractkit/chainlink-ccv/protocol"
 	"github.com/smartcontractkit/chainlink-ccv/verifier/pkg/admin"
-	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 )
 
 const (
@@ -280,7 +282,7 @@ func (f *Factory) Start(ctx context.Context, spec bootstrap.JobSpec, deps bootst
 		CacheExpiry: executorConfig.ReaderCacheExpiry,
 	})
 
-	httpClient := &http.Client{Timeout: 30 * time.Second}
+	httpClient := httpclient.New(30 * time.Second)
 	verifierResultReader, err := adapter.NewIndexerReaderAdapter(
 		executorConfig.IndexerAddress,
 		httpClient,

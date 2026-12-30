@@ -16,6 +16,8 @@ import (
 
 	"github.com/smartcontractkit/chainlink-ccv/protocol/common/hmac"
 	"github.com/smartcontractkit/chainlink-ccv/verifier/pkg/policy/internal/policyapi"
+
+	"github.com/smartcontractkit/chainlink-ccv/common/clienttls"
 )
 
 // Verdict is a usable answer from the policy endpoint: an HTTP 200 whose body parsed into one
@@ -102,6 +104,7 @@ func NewHTTPChecker(lggr logger.Logger, cfg *Config, cred *hmac.ClientConfig) (*
 		return nil, errors.New("unexpected default HTTP transport type")
 	}
 	transport = transport.Clone()
+	transport.TLSClientConfig = clienttls.Config()
 	transport.MaxIdleConnsPerHost = 32
 
 	httpClient := &http.Client{

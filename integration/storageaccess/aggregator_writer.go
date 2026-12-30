@@ -2,7 +2,6 @@ package storageaccess
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 
 	"google.golang.org/grpc"
@@ -18,10 +17,11 @@ import (
 	"github.com/smartcontractkit/chainlink-ccv/protocol/common/hmac"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	committeepb "github.com/smartcontractkit/chainlink-protos/chainlink-ccv/committee-verifier/v1"
+
+	"github.com/smartcontractkit/chainlink-ccv/common/clienttls"
 )
 
 const (
-	AdapterMinTLSVersion = tls.VersionTLS12
 	// DefaultMaxMessageSize is the default gRPC max message size (4MB).
 	DefaultMaxMessageSize = 4 * 1024 * 1024
 	// ProtoBatchOverhead is an estimate for proto encoding overhead for the batch wrapper
@@ -335,7 +335,7 @@ func buildDialOptions(hmacConfig *hmac.ClientConfig, insecure bool, maxSendMsgSi
 	if insecure {
 		opts = append(opts, grpc.WithTransportCredentials(insecuregrpc.NewCredentials()))
 	} else {
-		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: AdapterMinTLSVersion})))
+		opts = append(opts, grpc.WithTransportCredentials(credentials.NewTLS(clienttls.Config())))
 	}
 
 	if hmacConfig != nil && *hmacConfig != (hmac.ClientConfig{}) {

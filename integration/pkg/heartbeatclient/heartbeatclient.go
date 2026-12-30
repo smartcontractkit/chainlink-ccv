@@ -2,20 +2,16 @@ package heartbeatclient
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
 	insecuregrpc "google.golang.org/grpc/credentials/insecure"
 
+	"github.com/smartcontractkit/chainlink-ccv/common/clienttls"
 	"github.com/smartcontractkit/chainlink-ccv/protocol/common/hmac"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	heartbeatpb "github.com/smartcontractkit/chainlink-protos/chainlink-ccv/heartbeat/v1"
-)
-
-const (
-	MinTLSVersion = tls.VersionTLS12
 )
 
 // HeartbeatClient provides methods to send heartbeats to the aggregator service.
@@ -32,7 +28,7 @@ func NewHeartbeatClient(address string, lggr logger.Logger, hmacConfig *hmac.Cli
 	if insecure {
 		dialOptions = append(dialOptions, grpc.WithTransportCredentials(insecuregrpc.NewCredentials()))
 	} else {
-		dialOptions = append(dialOptions, grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: MinTLSVersion})))
+		dialOptions = append(dialOptions, grpc.WithTransportCredentials(credentials.NewTLS(clienttls.Config())))
 	}
 
 	if hmacConfig != nil {
