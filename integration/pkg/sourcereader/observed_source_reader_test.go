@@ -14,6 +14,18 @@ import (
 	"github.com/smartcontractkit/chainlink-ccv/verifier/pkg/monitoring"
 )
 
+// requireChainBlock checks the head gauge; a zero want means the head must not be recorded.
+func requireChainBlock(t *testing.T, fake *monitoring.FakeVerifierMetricLabeler, head string, want int64) {
+	t.Helper()
+	got, ok := fake.ChainBlock(head)
+	if want == 0 {
+		require.False(t, ok, "head %s must not be recorded", head)
+		return
+	}
+	require.True(t, ok, "head %s was not recorded", head)
+	require.Equal(t, uint64(want), got, "head %s", head)
+}
+
 func TestNewObservedSourceReader_RejectsNilDelegate(t *testing.T) {
 	monitor := monitoring.NewFakeVerifierMonitoring()
 	rd, err := NewObservedSourceReader(nil, "v1", protocol.ChainSelector(1), monitor)
@@ -110,6 +122,8 @@ func TestObservedSourceReader_Values(t *testing.T) {
 
 			require.Equal(t, tc.expectedLatestBlock, monitor.Fake.SourceChainLatestBLock.Load())
 			require.Equal(t, tc.expectedFinalizedBlock, monitor.Fake.SourceChainFinalizedBlock.Load())
+			requireChainBlock(t, monitor.Fake, monitoring.SourceChainHeadLatest, tc.expectedLatestBlock)
+			requireChainBlock(t, monitor.Fake, monitoring.SourceChainHeadFinalized, tc.expectedFinalizedBlock)
 		})
 	}
 }
@@ -170,6 +184,7 @@ func TestObservedSourceReader_SafeBlockValues(t *testing.T) {
 			}
 
 			require.Equal(t, tc.expectedSafeBlock, monitor.Fake.SourceChainSafeBlock.Load())
+			requireChainBlock(t, monitor.Fake, monitoring.SourceChainHeadSafe, tc.expectedSafeBlock)
 		})
 	}
 }

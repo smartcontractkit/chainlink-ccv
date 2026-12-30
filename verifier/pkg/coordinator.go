@@ -231,6 +231,7 @@ func NewCoordinatorWithDetector(
 			heartbeatReporter, err := heartbeat.NewReporter(
 				logger.With(lggr, "component", "HeartbeatReporter"),
 				batchedChainStatusManager, heartbeatClient, allSelectors, config.VerifierID, config.HeartbeatInterval,
+				heartbeat.WithMetrics(monitoring.Metrics()),
 			)
 			if err != nil {
 				return fmt.Errorf("failed to create heartbeat reporter: %w", err)

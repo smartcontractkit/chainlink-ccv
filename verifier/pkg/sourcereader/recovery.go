@@ -13,6 +13,7 @@ import (
 	"github.com/smartcontractkit/chainlink-ccv/common/jobqueue"
 	"github.com/smartcontractkit/chainlink-ccv/common/monitoring/tracing"
 	"github.com/smartcontractkit/chainlink-ccv/protocol"
+	"github.com/smartcontractkit/chainlink-ccv/verifier/pkg/monitoring"
 	"github.com/smartcontractkit/chainlink-ccv/verifier/pkg/recovery"
 	verifier "github.com/smartcontractkit/chainlink-ccv/verifier/pkg/vtypes"
 )
@@ -241,10 +242,11 @@ func (r *Service) resetReader(ctx context.Context, requested recovery.Operation)
 	r.pendingSince = make(map[string]time.Time)
 	r.sentTasks = make(map[string]verifier.VerificationTask)
 	r.reorgTracker = NewReorgTracker(r.logger, r.metrics())
-	r.lastProcessedFinalizedBlock.Store(requested.FromBlock)
+	r.setProcessedFinalizedBlock(ctx, requested.FromBlock)
 	r.finalityBlocked.Store(false)
 	r.disabled.Store(false)
 	r.mu.Unlock()
+	r.metrics().RecordSourceReaderBlock(ctx, monitoring.SourceReaderPositionFinalizedCheckpoint, resetBoundary(requested.FromBlock))
 	r.metrics().SetVerifierFinalityViolated(ctx, r.chainSelector, false)
 	r.logger.Infow("Reader re-enabled by live recovery", "operationID", requested.ID, "boundary", resetBoundary(requested.FromBlock), "actor", requested.Actor)
 	return nil
@@ -348,7 +350,9 @@ func (r *Service) recoverRange(ctx context.Context, latest, safe, finalized *pro
 		// and the in-memory cursor is what the next poll reads. A fully finalized range still
 		// resumes at ToBlock+1.
 		next := min(o.ToBlock, finalized.Number) + 1
-		r.lastProcessedFinalizedBlock.Store(next)
+		r.setProcessedFinalizedBlock(ctx, next)
+		// completeReset committed this checkpoint in the transaction above.
+		r.metrics().RecordSourceReaderBlock(ctx, monitoring.SourceReaderPositionFinalizedCheckpoint, next-1)
 	}
 	if published {
 		p.queue.NotifyPublished()

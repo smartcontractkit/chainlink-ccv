@@ -95,6 +95,44 @@ type FakeVerifierMetricLabeler struct {
 	CriticalSourceInvariantViolations atomic.Int64
 
 	E2ELatencyCalls []E2ELatencyCall
+
+	// ChainBlocks and ReaderBlocks hold the last value recorded per head and per position.
+	ChainBlocks  map[string]uint64
+	ReaderBlocks map[string]uint64
+}
+
+// ChainBlock returns the last value recorded for a head and whether one was recorded.
+func (f *FakeVerifierMetricLabeler) ChainBlock(head string) (uint64, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	v, ok := f.ChainBlocks[head]
+	return v, ok
+}
+
+// ReaderBlock returns the last value recorded for a position and whether one was recorded.
+func (f *FakeVerifierMetricLabeler) ReaderBlock(position string) (uint64, bool) {
+	f.mu.RLock()
+	defer f.mu.RUnlock()
+	v, ok := f.ReaderBlocks[position]
+	return v, ok
+}
+
+func (f *FakeVerifierMetricLabeler) RecordSourceChainBlock(_ context.Context, head string, blockNum uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ChainBlocks == nil {
+		f.ChainBlocks = make(map[string]uint64)
+	}
+	f.ChainBlocks[head] = blockNum
+}
+
+func (f *FakeVerifierMetricLabeler) RecordSourceReaderBlock(_ context.Context, position string, blockNum uint64) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ReaderBlocks == nil {
+		f.ReaderBlocks = make(map[string]uint64)
+	}
+	f.ReaderBlocks[position] = blockNum
 }
 
 type E2ELatencyCall struct {

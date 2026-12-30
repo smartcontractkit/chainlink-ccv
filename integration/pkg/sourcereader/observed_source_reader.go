@@ -7,6 +7,7 @@ import (
 	"github.com/smartcontractkit/chainlink-ccv/pkg/chainaccess"
 	"github.com/smartcontractkit/chainlink-ccv/protocol"
 	verifier "github.com/smartcontractkit/chainlink-ccv/verifier/pkg"
+	"github.com/smartcontractkit/chainlink-ccv/verifier/pkg/monitoring"
 )
 
 var (
@@ -56,19 +57,24 @@ func (o observedSourceReader) LatestAndFinalizedBlock(ctx context.Context) (late
 	}
 
 	if latest != nil {
-		o.monitoring.Metrics().
-			With("source_chain", o.chainSelector, "source_chain_name", o.chainName, "verifier_id", o.verifierID).
-			//nolint:gosec // disable G115
-			RecordSourceChainLatestBlock(ctx, int64(latest.Number))
+		metrics := o.metrics()
+		//nolint:gosec // disable G115
+		metrics.RecordSourceChainLatestBlock(ctx, int64(latest.Number))
+		metrics.RecordSourceChainBlock(ctx, monitoring.SourceChainHeadLatest, latest.Number)
 	}
 
 	if finalized != nil {
-		o.monitoring.Metrics().
-			With("source_chain", o.chainSelector, "source_chain_name", o.chainName, "verifier_id", o.verifierID).
-			//nolint:gosec // disable G115
-			RecordSourceChainFinalizedBlock(ctx, int64(finalized.Number))
+		metrics := o.metrics()
+		//nolint:gosec // disable G115
+		metrics.RecordSourceChainFinalizedBlock(ctx, int64(finalized.Number))
+		metrics.RecordSourceChainBlock(ctx, monitoring.SourceChainHeadFinalized, finalized.Number)
 	}
 	return latest, finalized, err
+}
+
+func (o observedSourceReader) metrics() verifier.MetricLabeler {
+	return o.monitoring.Metrics().
+		With("source_chain", o.chainSelector, "source_chain_name", o.chainName, "verifier_id", o.verifierID)
 }
 
 func (o observedSourceReader) LatestSafeBlock(ctx context.Context) (*protocol.BlockHeader, error) {
@@ -78,10 +84,10 @@ func (o observedSourceReader) LatestSafeBlock(ctx context.Context) (*protocol.Bl
 	}
 
 	if safe != nil {
-		o.monitoring.Metrics().
-			With("source_chain", o.chainSelector, "source_chain_name", o.chainName, "verifier_id", o.verifierID).
-			//nolint:gosec // disable G115
-			RecordSourceChainSafeBlock(ctx, int64(safe.Number))
+		metrics := o.metrics()
+		//nolint:gosec // disable G115
+		metrics.RecordSourceChainSafeBlock(ctx, int64(safe.Number))
+		metrics.RecordSourceChainBlock(ctx, monitoring.SourceChainHeadSafe, safe.Number)
 	}
 	return safe, err
 }

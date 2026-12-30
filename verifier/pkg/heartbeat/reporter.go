@@ -8,6 +8,8 @@ import (
 
 	"github.com/smartcontractkit/chainlink-ccv/integration/pkg/heartbeatclient"
 	"github.com/smartcontractkit/chainlink-ccv/protocol"
+	"github.com/smartcontractkit/chainlink-ccv/verifier/pkg/monitoring"
+	verifier "github.com/smartcontractkit/chainlink-ccv/verifier/pkg/vtypes"
 	"github.com/smartcontractkit/chainlink-common/pkg/logger"
 	"github.com/smartcontractkit/chainlink-common/pkg/services"
 )
@@ -29,6 +31,16 @@ type Reporter struct {
 	allSelectors       []protocol.ChainSelector
 	verifierID         string
 	interval           time.Duration
+	// metrics records the sent position per chain; nil records nothing.
+	metrics verifier.MetricLabeler
+}
+
+// ReporterOption customizes NewReporter.
+type ReporterOption func(*Reporter)
+
+// WithMetrics records the block height of each delivered heartbeat as the finalized_sent position.
+func WithMetrics(metrics verifier.MetricLabeler) ReporterOption {
+	return func(hr *Reporter) { hr.metrics = metrics }
 }
 
 // NewReporter creates a new heartbeat reporter service.
@@ -39,6 +51,7 @@ func NewReporter(
 	allSelectors []protocol.ChainSelector,
 	verifierID string,
 	interval time.Duration,
+	opts ...ReporterOption,
 ) (*Reporter, error) {
 	if lggr == nil {
 		return nil, fmt.Errorf("logger cannot be nil")
@@ -60,7 +73,7 @@ func NewReporter(
 		interval = DefaultHeartbeatInterval
 	}
 
-	return &Reporter{
+	hr := &Reporter{
 		stopCh:             make(chan struct{}),
 		logger:             lggr,
 		chainStatusManager: chainStatusManager,
@@ -68,7 +81,11 @@ func NewReporter(
 		allSelectors:       allSelectors,
 		verifierID:         verifierID,
 		interval:           interval,
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(hr)
+	}
+	return hr, nil
 }
 
 // Start begins the heartbeat reporter service.
@@ -159,6 +176,7 @@ func (hr *Reporter) sendHeartbeat(ctx context.Context) {
 		hr.logger.Errorw("Failed to send heartbeat", "error", err)
 		return
 	}
+	hr.recordSent(ctx, blockHeightsByChain)
 
 	hr.logger.Debugw("Heartbeat sent successfully",
 		"verifierId", hr.verifierID,
@@ -172,6 +190,18 @@ func (hr *Reporter) sendHeartbeat(ctx context.Context) {
 		"aggregatorId", resp.AggregatorID,
 		"respTimestamp", resp.Timestamp,
 	)
+}
+
+// recordSent records the heights at least one aggregator accepted, labeled like the source reader positions.
+func (hr *Reporter) recordSent(ctx context.Context, blockHeightsByChain map[uint64]uint64) {
+	if hr.metrics == nil {
+		return
+	}
+	for selector, height := range blockHeightsByChain {
+		sel := protocol.ChainSelector(selector)
+		hr.metrics.With("verifier_id", hr.verifierID, "source_chain", sel.String(), "source_chain_name", sel.ChainName()).
+			RecordSourceReaderBlock(ctx, monitoring.SourceReaderPositionFinalizedSent, height)
+	}
 }
 
 var _ services.Service = (*Reporter)(nil)

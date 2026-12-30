@@ -166,6 +166,10 @@ type MetricLabeler interface {
 	SetSourceReaderLastSuccessfulPollTimestamp(ctx context.Context, timestamp int64)
 	// SetSourceReaderLastProcessedFinalizedBlock records the last finalized block processed by the source reader.
 	SetSourceReaderLastProcessedFinalizedBlock(ctx context.Context, blockNum int64)
+	// RecordSourceChainBlock records a source chain head block number; head is latest, safe or finalized.
+	RecordSourceChainBlock(ctx context.Context, head string, blockNum uint64)
+	// RecordSourceReaderBlock records a source reader block position, e.g. finalized_checkpoint.
+	RecordSourceReaderBlock(ctx context.Context, position string, blockNum uint64)
 
 	// HTTP API metrics
 
